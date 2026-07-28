@@ -1,6 +1,6 @@
 {
 	"name": "veasin/ff-ddd",
-	"description": "DDD 业务建模层：概念配置驱动，抽象与数据操作分离，基于 veasin/ff 函数式框架",
+	"description": "DDD modeling layer: concept-config driven, separation of abstraction and data operations, built on the veasin/ff functional framework",
 	"homepage": "https://github.com/veasin/ff-ddd",
 	"type": "library",
 	"license": "LGPL-3.0-or-later",
@@ -11,7 +11,7 @@
 		}
 	],
 	"require": {
-		"php": ">=8.4",
+		"php": ">=8.5",
 		"veasin/ff": ">=0.3.6"
 	},
 	"autoload": {
