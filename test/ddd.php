@@ -54,20 +54,20 @@ test('lv1 of() 返回使用者集合视图类', ddd::of('corp/user') instanceof 
 $fake->log = [];
 $uid2 = ddd::of('corp/user')->create(['email' => 'lv1@b.com', 'password' => 'x'])->then->persist();
 test('lv1 create 正常（假自增返回）', is_int($uid2), true);
-test('lv1 create 发出 INSERT', str_starts_with($fake->log[0]['sql'] ?? '', 'INSERT INTO corp_users'), true);
+test('lv1 create 发出 INSERT', str_starts_with($fake->log[0]['sql'] ?? '', 'INSERT INTO `corp_users`'), true);
 $fake->log = [];
 ddd::of('corp/user')->create(['email' => 'lv1vip@b.com', 'password' => 'x', 'is_vip' => 1])->then->persist();
 // vip() 自定义范围方法：断言发出 SELECT 携带 is_vip = ?
 $fake->log = [];
 $vipList = ddd::of('corp/user')->vip()->then->list();
-test('lv1 自定义范围方法 vip() 发出 SELECT + is_vip', str_contains($fake->log[0]['sql'], 'is_vip = ?'), true);
+test('lv1 自定义范围方法 vip() 发出 SELECT + is_vip', str_contains($fake->log[0]['sql'], '`is_vip` = ?'), true);
 
 // 单体自定义关系方法 + 依赖链（断言 token INSERT 回填 user_id）
 $fake->log = [];
 $tokId = ddd::of('corp/user')->id($uid2)->tokens()->create(['token' => 'lv1tok', 'client' => 'web'])->then->persist();
 test('lv1 单体关系 tokens() 依赖链返回 id', is_int($tokId), true);
 $tokIns = null;
-foreach($fake->log as $e){ if(str_contains($e['sql'], 'INSERT INTO corp_user_tokens')){ $tokIns = $e; break; } }
+foreach($fake->log as $e){ if(str_contains($e['sql'], 'INSERT INTO `corp_user_tokens`')){ $tokIns = $e; break; } }
 test('lv1 tokens() 回填 user_id', $tokIns !== null && in_array($uid2, $tokIns['params'], true), true);
 
 // 直接 new 使用者集合类
@@ -96,7 +96,7 @@ test('base 缩减生效（newest 已删）', !isset($inh['defs']['newest']), tru
 $fake->log = [];
 ddd::of('vip/user')->create(['email' => 'inh@b.com', 'password' => 'x', 'is_vip' => 1])->then->persist();
 $ins = null;
-foreach($fake->log as $e){ if(str_starts_with($e['sql'], 'INSERT INTO corp_users')){ $ins = $e; break; } }
+foreach($fake->log as $e){ if(str_starts_with($e['sql'], 'INSERT INTO `corp_users`')){ $ins = $e; break; } }
 test('base 继承后 active() 可用（发出 INSERT）', $ins !== null, true);
 test('base 继承 active 范围生效（INSERT 参数含 is_vip=1）', $ins !== null && in_array(1, $ins['params'], true), true);
 

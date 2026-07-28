@@ -12,7 +12,8 @@
 	],
 	"require": {
 		"php": ">=8.5",
-		"veasin/ff": ">=0.3.6"
+		"veasin/ff": ">=0.3.6",
+		"veasin/ff-sql": ">=0.1.0"
 	},
 	"autoload": {
 		"psr-4": {
