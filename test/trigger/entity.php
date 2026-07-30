@@ -23,47 +23,48 @@ $find = function(string $prefix) use($fake): ?array{
 $fake->log = [];
 $r = ddd::of('corp/user')->id(5)->then->get();
 test('entityTrigger get 未命中 = null', $r, null);
-$g = $find('SELECT * FROM corp_users');
-test('get 发出 SELECT ... WHERE id = ?', $g !== null && str_contains($g['sql'], 'WHERE id = ?'), true);
-test('get 绑定 id=5', $g !== null && in_array(5, $g['params'], true), true);
+test('get SQL', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `corp_users` WHERE `id` = 5 ORDER BY `created_at` DESC');
+test('get params', $fake->log[0]['params'] ?? null, []);
 
-// persist create：断言 INSERT + 参数含 email、password（hash 后串）
+// persist create：断言 INSERT + password 已 hash
 $fake->log = [];
+$fake->resetSeq();
 $uid = ddd::of('corp/user')->create(['email' => 'e@b.com', 'password' => 'secret'])->then->persist();
 test('entityTrigger persist 返回 id（假自增）', is_int($uid), true);
-$ins = $find('INSERT INTO corp_users');
+$uniqueFind = $find('SELECT COUNT(*)');
+test('create 唯一键查重 WHERE email', $uniqueFind['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users` WHERE `email` = \'e@b.com\'');
+$ins = $find('INSERT INTO `corp_users`');
 test('create 发出 INSERT', $ins !== null, true);
-test('create INSERT 携带 email=e@b.com', $ins !== null && in_array('e@b.com', $ins['params'], true), true);
-test('create INSERT password 已 hash（非原串）', $ins !== null && !in_array('secret', $ins['params'], true), true);
+test('create INSERT 携带 email=e@b.com', $ins !== null && str_contains($ins['sql'], "'e@b.com'"), true);
+test('create INSERT password 已 hash（非原串）', $ins !== null && !str_contains($ins['sql'], "'secret'"), true);
+test('create INSERT params', $ins['params'] ?? null, []);
 
-// exists / count：走 WHERE id = ? 的 COUNT 路径（返回值由假 PDO 不回填，仅验证 SQL）
+// exists / count：走 WHERE id 的 COUNT 路径
 $fake->log = [];
 ddd::of('corp/user')->id($uid)->then->exists();
-$e = $find('SELECT COUNT(*)');
-test('exists 发出 COUNT(*) WHERE id = ?', $e !== null && str_contains($e['sql'], 'WHERE id = ?'), true);
-test('exists 绑定 id', $e !== null && in_array($uid, $e['params'], true), true);
+test('exists SQL', $fake->log[0]['sql'] ?? '', "SELECT COUNT(*) FROM `corp_users` WHERE `id` = {$uid}");
+test('exists params', $fake->log[0]['params'] ?? null, []);
 
-// update（单体）：断言 UPDATE ... SET nick_name=? WHERE id=?
+// update（单体）
 $fake->log = [];
 ddd::of('corp/user')->id($uid)->update(['nick_name' => '新名'])->then->persist();
-$upd = $find('UPDATE corp_users SET');
-test('单体 update 发出 UPDATE', $upd !== null, true);
-test('单体 update SET nick_name=?', $upd !== null && str_contains($upd['sql'], 'nick_name = ?'), true);
-test('单体 update WHERE id=?', $upd !== null && str_contains($upd['sql'], 'WHERE id = ?'), true);
-test('单体 update 参数含 新名 与 uid', $upd !== null && in_array('新名', $upd['params'], true) && in_array($uid, $upd['params'], true), true);
+test('单体 update SQL', $fake->log[0]['sql'] ?? '', "UPDATE `corp_users` SET `nick_name` = '新名' WHERE `id` = {$uid}");
+test('单体 update params', $fake->log[0]['params'] ?? null, []);
 
-// delete：断言 DELETE ... WHERE id = ?
+// delete
 $fake->log = [];
 ddd::of('corp/user')->id($uid)->then->delete();
-$del = $find('DELETE FROM corp_users');
-test('delete 发出 DELETE WHERE id = ?', $del !== null && str_contains($del['sql'], 'WHERE id = ?'), true);
+test('delete SQL', $fake->log[0]['sql'] ?? '', "DELETE FROM `corp_users` WHERE `id` = {$uid}");
+test('delete params', $fake->log[0]['params'] ?? null, []);
 
-// persist 有 pending 走依赖链（实体关系内建 pending）：断言 token INSERT 回填 user_id
+// persist 有 pending 走依赖链
 $fake->log = [];
+$fake->resetSeq();
 $u2 = ddd::of('corp/user')->create(['email' => 'e2@b.com', 'password' => 'x'])->then->persist();
 $tokId = ddd::of('corp/user')->id($u2)->tokens()->create(['token' => 't2', 'client' => 'web'])->then->persist();
 test('实体关系内 pending 持久化返回 token id', is_int($tokId), true);
-$tokIns = $find('INSERT INTO corp_user_tokens');
-test('pending 回填 user_id 进 token INSERT', $tokIns !== null && in_array($u2, $tokIns['params'], true), true);
+$tokIns = $find('INSERT INTO `corp_user_tokens`');
+test('pending 回填 user_id 进 token INSERT', $tokIns['sql'] ?? '', "INSERT INTO `corp_user_tokens` (`token`, `client`, `user_id`) VALUES ('t2', 'web', {$u2})");
+test('pending 回填 token INSERT params', $tokIns['params'] ?? null, []);
 
 test();

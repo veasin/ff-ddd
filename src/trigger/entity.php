@@ -9,27 +9,34 @@ use function ff\db;
  * 单体触发：读取 / 更新 / 删除 / 存在性。由 entity 节点的 ->then 返回。
  */
 class entity extends trigger{
-	/** 读取单体（单行；未命中返回 null） */
-	public function get(): ?array{
-		[$where, $params] = $this->buildWhere();
-		$sql = 'SELECT * FROM ' . $this->concept->source['table'];
-		if($where) $sql .= " WHERE $where";
-		$sql .= $this->orderSql();
-		$row = db($sql, $params, 'row', $this->configName());
+	/**
+	 * 读取单体（单行；未命中返回 null）。
+	 * options: select(string|array), sort(string|array), desc(string)
+	 */
+	public function get(array $options = []): ?array{
+		$query = ['SELECT', 'from' => $this->concept->source['table']];
+		if(isset($options['select'])) $query['fields'] = $options['select'];
+		$where = $this->buildWhere();
+		if($where) $query['where'] = $where;
+		$this->applyOrder($query, $options);
+		$row = db($query, 'row', $this->configName());
 		return is_array($row) ? $row : null;
 	}
 	/** 存在性检查 */
 	public function exists(): bool{
-		[$where, $params] = $this->buildWhere();
+		$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $this->concept->source['table']];
+		$where = $this->buildWhere();
 		if(!$where) return false;
-		$n = db("SELECT COUNT(*) FROM " . $this->concept->source['table'] . " WHERE $where", $params, 'value', $this->configName());
+		$query['where'] = $where;
+		$n = db($query, 'value', $this->configName());
 		return is_numeric($n) && (int)$n > 0;
 	}
 	/** 单体删除（按主键范围） */
 	public function delete(): bool{
-		[$where, $params] = $this->buildWhere();
+		$query = ['DELETE', 'from' => $this->concept->source['table']];
+		$where = $this->buildWhere();
 		if(!$where) return false;
-		$sql = 'DELETE FROM ' . $this->concept->source['table'] . " WHERE $where";
-		return db($sql, $params, 'ok', $this->configName()) === true;
+		$query['where'] = $where;
+		return db($query, 'ok', $this->configName()) === true;
 	}
 }

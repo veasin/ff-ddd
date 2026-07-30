@@ -13,7 +13,7 @@ $fake = install_fake_db();
 ddd::reset();
 registerConcepts();
 
-// 辅助：在日志中按 SQL 前缀找第一条记录
+// 辅助：在日志中按 SQL 前缀找第一条记录（仅用于含密码 hash 等非确定性 SQL 的定位）
 $find = function(string $prefix) use($fake): ?array{
 	foreach($fake->log as $e) if(str_starts_with($e['sql'], $prefix)) return $e;
 	return null;
@@ -42,10 +42,9 @@ $makeCountFake = function(int $count) use($fake): object{
 
 // list（不分页）：发出 SELECT，返回 ['count', 'list']
 $fake->log = [];
-$r = ddd::of('corp/user')->then->list('*', ['page' => false]);
-$s = $find('SELECT * FROM corp_users');
-test('list 不分页发出 SELECT', $s !== null, true);
-test('list SQL 含 ORDER BY', $s !== null && str_contains($s['sql'], 'ORDER BY created_at DESC'), true);
+$r = ddd::of('corp/user')->then->list(['page' => false]);
+test('list 不分页 SQL', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `corp_users` ORDER BY `created_at` DESC');
+test('list 不分页 params', $fake->log[0]['params'] ?? null, []);
 test('list 返回 [count, list]', array_key_exists('count', $r) && array_key_exists('list', $r), true);
 test('list 不分页 count=count(list)', $r['count'], count($r['list']));
 
@@ -54,12 +53,11 @@ test('list 不分页 count=count(list)', $r['count'], count($r['list']));
 $fake->log = [];
 $countFake = $makeCountFake(35);
 \ff\container('#resource/pdo:', fn() => $countFake);
-$r = ddd::of('corp/user')->then->list('*', ['page' => 2, 'max' => 10]);
-$c = $find('SELECT COUNT(*)');
-$l = $find('SELECT * FROM corp_users');
-test('分页先查 COUNT(*)', $c !== null, true);
-test('分页 COUNT 无 LIMIT', $c !== null && !str_contains($c['sql'], 'LIMIT'), true);
-test('分页查 list 含 LIMIT OFFSET', $l !== null && str_contains($l['sql'], 'LIMIT 10 OFFSET 10'), true);
+$r = ddd::of('corp/user')->then->list(['page' => 2, 'max' => 10]);
+test('分页 COUNT SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users`');
+test('分页 COUNT params', $fake->log[0]['params'] ?? null, []);
+test('分页 SELECT SQL', $fake->log[1]['sql'] ?? '', 'SELECT * FROM `corp_users` ORDER BY `created_at` DESC LIMIT 10 OFFSET 10');
+test('分页 SELECT params', $fake->log[1]['params'] ?? null, []);
 test('分页返回 count=35', $r['count'], 35);
 
 // list（分页 count=0）：不发 list 查询
@@ -67,11 +65,9 @@ test('分页返回 count=35', $r['count'], 35);
 $fake->log = [];
 $countFakeZero = $makeCountFake(0);
 \ff\container('#resource/pdo:', fn() => $countFakeZero);
-$r = ddd::of('corp/user')->then->list('*', ['page' => 1, 'max' => 20]);
-$c = $find('SELECT COUNT(*)');
-$l = $find('SELECT * FROM');
-test('count=0 发出 COUNT(*)', $c !== null, true);
-test('count=0 不发 list 查询', $l, null);
+$r = ddd::of('corp/user')->then->list(['page' => 1, 'max' => 20]);
+test('count=0 COUNT SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users`');
+test('count=0 无第二条查询', $fake->log[1] ?? null, null);
 test('count=0 返回空 list', $r['list'], []);
 
 // 恢复原始 fake PDO
@@ -81,18 +77,18 @@ test('count=0 返回空 list', $r['list'], []);
 // count：发出 COUNT(*)（集合视角，无 WHERE）
 $fake->log = [];
 ddd::of('corp/user')->then->count();
-$c = $find('SELECT COUNT(*) FROM corp_users');
-test('count 发出 COUNT(*)', $c !== null, true);
-test('count 无 WHERE（集合全量）', $c !== null && !str_contains($c['sql'], 'WHERE'), true);
+test('count SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users`');
+test('count params', $fake->log[0]['params'] ?? null, []);
 
 // exists：走 count 路径
 $fake->log = [];
 ddd::of('corp/user')->id(1)->then->exists();
-$e = $find('SELECT COUNT(*)');
-test('exists 走 COUNT(*) 路径', $e !== null, true);
+test('exists SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users` WHERE `id` = 1');
+test('exists params', $fake->log[0]['params'] ?? null, []);
 
 // persist 依赖链：corp -> users -> tokens（pending 仅上游 create 态 + $ref 回填）
 $fake->log = [];
+$fake->resetSeq();
 $tid = ddd::of('corp')->id(5)->users()
 	->create(['email' => 'u5@b.com', 'password' => 'x'])
 	->tokens()
@@ -100,35 +96,35 @@ $tid = ddd::of('corp')->id(5)->users()
 	->then->persist();
 test('persist 返回 token id（假自增）', is_int($tid), true);
 
-$userInsert = $find('INSERT INTO corp_users');
+$uniqueFind = $find('SELECT COUNT(*)');
+test('依赖链唯一键查重存在', $uniqueFind !== null, true);
+test('依赖链唯一键查重 WHERE email', $uniqueFind['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users` WHERE `email` = \'u5@b.com\'');
+
+$userInsert = $find('INSERT INTO `corp_users`');
 test('依赖链 user INSERT 存在', $userInsert !== null, true);
-test('依赖链 user INSERT 携带 email', $userInsert !== null && in_array('u5@b.com', $userInsert['params'], true), true);
-test('依赖链 user INSERT 不重复 corp_id（上游 id 通过 refs 注入 token，非 user 自身字段）', $userInsert !== null && !in_array(5, $userInsert['params'], true), true);
+test('依赖链 user INSERT 携带 email', $userInsert !== null && str_contains($userInsert['sql'], "'u5@b.com'"), true);
+test('依赖链 user INSERT 不重复 corp_id（上游 id 通过 refs 注入 token，非 user 自身字段）', $userInsert !== null && !str_contains($userInsert['sql'], '`corp_id`'), true);
+test('依赖链 user INSERT params', $userInsert['params'] ?? null, []);
 
-$tokenInsert = $find('INSERT INTO corp_user_tokens');
+$tokenInsert = $find('INSERT INTO `corp_user_tokens`');
 test('依赖链 token INSERT 存在', $tokenInsert !== null, true);
-test('依赖链 token INSERT 回填 user_id（自增 id=1）', $tokenInsert !== null && in_array(1, $tokenInsert['params'], true), true);
+test('依赖链 token INSERT SQL', $tokenInsert['sql'] ?? '', 'INSERT INTO `corp_user_tokens` (`token`, `client`, `user_id`, `corp_id`) VALUES (\'tok-xxx\', \'web\', 1, 5)');
+test('依赖链 token INSERT params', $tokenInsert['params'] ?? null, []);
 
-// update（批量）：断言 UPDATE SQL + SET 与 WHERE 参数
+// update（批量）：断言 UPDATE SQL
 $fake->log = [];
+$fake->resetSeq();
 ddd::of('corp/user')->create(['email' => 'a5@b.com', 'password' => 'x', 'corp_id' => 5, 'status' => 1])->then->persist();
-// v4 关系 via 反转：下游 addresses 等；此处用 corp->users active 批量更新
 ddd::of('corp')->id(5)->users()->active()->update(['status' => 0])->then->persist();
-$upd = $find('UPDATE corp_users SET');
-test('批量 update 发出 UPDATE', $upd !== null, true);
-if($upd){
-	test('update SET status=?', str_contains($upd['sql'], 'status = ?'), true);
-	test('update WHERE 含 corp_id 与 status', str_contains($upd['sql'], 'corp_id = ?') && str_contains($upd['sql'], 'status = ?'), true);
-	test('update 参数含 status=0', in_array(0, $upd['params'], true), true);
-}
+$upd = $find('UPDATE `corp_users`');
+test('批量 update SQL', $upd['sql'] ?? '', 'UPDATE `corp_users` SET `status` = 0 WHERE `corp_id` = 5 AND `status` = 1');
+test('批量 update params', $upd['params'] ?? null, []);
 
 // delete（按范围）：断言 DELETE SQL
 $fake->log = [];
 ddd::of('corp/user')->id(9)->then->delete();
-$del = $find('DELETE FROM corp_users');
-test('delete 发出 DELETE', $del !== null, true);
-test('delete WHERE id = ?', $del !== null && str_contains($del['sql'], 'WHERE id = ?'), true);
-test('delete 绑定 id=9', $del !== null && in_array(9, $del['params'], true), true);
+test('delete SQL', $fake->log[0]['sql'] ?? '', 'DELETE FROM `corp_users` WHERE `id` = 9');
+test('delete params', $fake->log[0]['params'] ?? null, []);
 
 // delete 取消待创建（create 态）：不发出任何 SQL
 $fake->log = [];

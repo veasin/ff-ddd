@@ -6,22 +6,9 @@ use function ff\db;
 
 /**
  * 触发基类：then 之后的数据操作层。持 concept（配置+链状态），
- * 构建 SQL 并交 ff\db() 执行。抽象与数据操作分离：节点管构建，trigger 管执行。
+ * 通过 sql() 数组构建查询并交 ff\db() 执行。抽象与数据操作分离：节点管构建，trigger 管执行。
  */
 abstract class trigger{
-	protected const OP_MAP = [
-		'eq' => '=',
-		'ne' => '!=',
-		'gt' => '>',
-		'ge' => '>=',
-		'lt' => '<',
-		'le' => '<=',
-		'like' => 'LIKE',
-		'in' => 'IN',
-		'not_in' => 'NOT IN',
-		'is_null' => 'IS NULL',
-		'not_null' => 'IS NOT NULL',
-	];
 	public function __construct(protected concept $concept){}
 	protected function configName(): string{
 		return $this->concept->source['db'] ?? 'default';
@@ -29,42 +16,37 @@ abstract class trigger{
 	protected function realField(string $field): string{
 		return $field === 'id' ? ($this->concept->source['primary'] ?? 'id') : $field;
 	}
+	/** concept scopes → sql() where 条件（expression 格式） */
 	protected function buildWhere(): array{
-		$clauses = [];
-		$params = [];
-		foreach($this->concept->scopes as $s){
-			[$f, $val, $op] = $s;
-			$rf = $this->realField($f);
-			if($op === 'is_null' || $op === 'not_null'){
-				$clauses[] = "$rf " . self::OP_MAP[$op];
-				continue;
-			}
-			$sqlOp = self::OP_MAP[$op] ?? '=';
-			if($op === 'in' || $op === 'not_in'){
-				$vals = (array)$val;
-				$clauses[] = "$rf $sqlOp (" . implode(',', array_fill(0, count($vals), '?')) . ')';
-				$params = [...$params, ...$vals];
-				continue;
-			}
-			$clauses[] = "$rf $sqlOp ?";
-			$params[] = $val;
+		$conditions = [];
+		foreach($this->concept->scopes as [$field, $value, $op]){
+			$rf = $this->realField($field);
+			$conditions[] = match ($op) {
+				'eq' => ['eq', $rf, $value],
+				'ne' => ['ne', $rf, $value],
+				'gt' => ['gt', $rf, $value],
+				'ge' => ['ge', $rf, $value],
+				'lt' => ['lt', $rf, $value],
+				'le' => ['le', $rf, $value],
+				'like' => ['like', $rf, $value],
+				'in' => ['in', $rf, ...(array)$value],
+				'not_in' => ['not in', $rf, ...(array)$value],
+				'is_null' => ['isnull', $rf],
+				'not_null' => ['is not null', $rf],
+			};
 		}
-		return [implode(' AND ', $clauses), $params];
+		return $conditions;
 	}
-	protected function orderSql(): string{
-		$order = $this->concept->order;
-		if(!$order) return '';
-		// string 简写：单字段升序（≡ {field:'asc'}）
-		if(is_string($order)) return ' ORDER BY ' . $this->realField($order) . ' ASC';
-		// 对象：多字段 {field: dir}
-		if(is_array($order)){
-			$parts = [];
-			foreach($order as $field => $dir){
-				$parts[] = $this->realField((string)$field) . ' ' . strtoupper((string)$dir);
-			}
-			return ' ORDER BY ' . implode(', ', $parts);
+	/** 应用排序到查询数组（options sort/desc 覆盖 concept order） */
+	protected function applyOrder(array &$query, ?array $options = []): void{
+		$order = $options['sort'] ?? $this->concept->order ?? null;
+		if(!$order) return;
+		$desc = $options['desc'] ?? 'DESC';
+		if(is_string($order)) $query['order'] = [$this->realField($order) => $desc];
+		elseif(is_array($order)){
+			$query['order'] = [];
+			foreach($order as $field => $dir) $query['order'][$this->realField((string)$field)] = strtoupper((string)$dir);
 		}
-		return '';
 	}
 	/**
 	 * 写入前处理（纯数据层）：mutators 字段转换 + 顶层 uniques 查重。
@@ -80,13 +62,13 @@ abstract class trigger{
 				$data[$field] = $fn($data[$field]);
 			}
 		}
-		// 唯一键查重：顶层 uniques 驱动，跳过主键
 		$primary = $cfg['source']['primary'] ?? 'id';
 		foreach(($cfg['uniques'] ?? ['id']) as $field){
 			if($field === $primary) continue;
 			if(array_key_exists($field, $data)){
 				$table = $cfg['source']['table'];
-				$n = db("SELECT COUNT(*) FROM $table WHERE $field = ?", [$data[$field]], 'value', $this->configName());
+				$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $table, 'where' => [$field => $data[$field]]];
+				$n = db($query, 'value', $this->configName());
 				if(is_numeric($n) && (int)$n > 0){
 					throw new \DomainException("ddd: 字段 '$field' 值重复（概念 '$conceptName'）");
 				}
@@ -95,17 +77,13 @@ abstract class trigger{
 		return $data;
 	}
 	protected function applyUpdate(): bool{
-		[$where, $params] = $this->buildWhere();
-		if(!$where) return false;
-		$sets = [];
-		$setParams = [];
 		$fields = $this->concept->update ?? [];
-		foreach($fields as $f => $v){
-			$sets[] = "$f = ?";
-			$setParams[] = $v;
-		}
-		$sql = 'UPDATE ' . $this->concept->source['table'] . ' SET ' . implode(', ', $sets) . " WHERE $where";
-		return db($sql, [...$setParams, ...$params], 'ok', $this->configName()) === true;
+		if(!$fields) return false;
+		$query = ['UPDATE', 'from' => $this->concept->source['table'], 'set' => $fields];
+		$where = $this->buildWhere();
+		if(!$where) return false;
+		$query['where'] = $where;
+		return db($query, 'ok', $this->configName()) === true;
 	}
 	/**
 	 * 解析数据中的 $ref 标记：优先取 refs 已知值；否则取 pending 回填的自增 id（若已回填）；
@@ -132,11 +110,8 @@ abstract class trigger{
 		$cfg = ddd::registry($conceptName);
 		if(is_string($cfg)) $cfg = $cfg::CONCEPT;
 		$cfg = $cfg ?? $this->concept->__serialize();
-		$table = $cfg['source']['table'];
-		$cols = array_keys($data);
-		$place = implode(', ', array_fill(0, count($cols), '?'));
-		$sql = "INSERT INTO $table (" . implode(', ', $cols) . ") VALUES ($place)";
-		$id = db($sql, array_values($data), 'id', $this->configName());
+		$query = ['INSERT', 'table' => $cfg['source']['table'], 'value' => $data];
+		$id = db($query, 'id', $this->configName());
 		return is_numeric($id) ? (int)$id : null;
 	}
 	/**
@@ -145,7 +120,6 @@ abstract class trigger{
 	 */
 	public function persist(): int|bool|null{
 		$refIds = [];
-		// 1. pending 上游 create 态：按序插入，回填自增 id 供下游 $ref
 		foreach($this->concept->pending as $p){
 			$concept = $p['concept'];
 			$data = $this->resolveRefs($p['data'] ?? [], $refIds);
@@ -153,15 +127,12 @@ abstract class trigger{
 			$id = $this->insert($concept, $data);
 			if($id !== null) $refIds[$concept] = $id;
 		}
-		// 2. 当前概念（落点）：create 态 → INSERT（合并 update）；否则仅 update 态
 		if($this->concept->create !== null){
 			$data = $this->concept->create;
 			if($this->concept->update !== null) $data = [...$data, ...$this->concept->update];
-			// 关系传入的 concrete scope（如 id(5)）随 refs 合并进插入数据
 			foreach($this->concept->scopes as $s){
 				if($s[2] === 'eq' && !array_key_exists($s[0], $data)) $data[$s[0]] = $s[1];
 			}
-			// 关系已知值（viaFill）：上游瞬态包填入当前 create 对应字段
 			foreach($this->concept->viaFill as $targetField => $ref){
 				if(!array_key_exists($targetField, $data)){
 					$up = $this->concept->refs[$ref['concept']][$ref['field']] ?? null;
@@ -172,7 +143,6 @@ abstract class trigger{
 			$data = $this->applyRules($this->concept->name, $data);
 			return $this->insert($this->concept->name, $data);
 		}
-		// 3. 仅更新态
 		if($this->concept->update !== null) return $this->applyUpdate();
 		return null;
 	}

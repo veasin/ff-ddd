@@ -38,6 +38,7 @@ class fake_stmt extends \PDOStatement{
 class fake_pdo extends \PDO{
 	public array $log = [];
 	private int $seq = 0;
+	public function resetSeq(): void{ $this->seq = 0; }
 
 	public function __construct(){
 		$this->log = [];
