@@ -18,5 +18,8 @@
 		"psr-4": {
 			"ff\\ddd\\": "src/"
 		}
-	}
+	},
+	"bin": [
+		"bin/ddd.php"
+	]
 }

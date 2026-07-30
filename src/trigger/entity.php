@@ -14,29 +14,32 @@ class entity extends trigger{
 	 * options: select(string|array), sort(string|array), desc(string)
 	 */
 	public function get(array $options = []): ?array{
-		$query = ['SELECT', 'from' => $this->concept->source['table']];
+		$source = $this->concept['source'];
+		$query = ['SELECT', 'from' => $source['table']];
 		if(isset($options['select'])) $query['fields'] = $options['select'];
 		$where = $this->buildWhere();
 		if($where) $query['where'] = $where;
 		$this->applyOrder($query, $options);
-		$row = db($query, 'row', $this->configName());
+		$row = db($query, 'row', $source['db'] ?? 'default');
 		return is_array($row) ? $row : null;
 	}
 	/** 存在性检查 */
 	public function exists(): bool{
-		$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $this->concept->source['table']];
+		$source = $this->concept['source'];
+		$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $source['table']];
 		$where = $this->buildWhere();
 		if(!$where) return false;
 		$query['where'] = $where;
-		$n = db($query, 'value', $this->configName());
+		$n = db($query, 'value', $source['db'] ?? 'default');
 		return is_numeric($n) && (int)$n > 0;
 	}
 	/** 单体删除（按主键范围） */
 	public function delete(): bool{
-		$query = ['DELETE', 'from' => $this->concept->source['table']];
+		$source = $this->concept['source'];
+		$query = ['DELETE', 'from' => $source['table']];
 		$where = $this->buildWhere();
 		if(!$where) return false;
 		$query['where'] = $where;
-		return db($query, 'ok', $this->configName()) === true;
+		return db($query, 'ok', $source['db'] ?? 'default') === true;
 	}
 }

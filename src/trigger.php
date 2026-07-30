@@ -10,16 +10,21 @@ use function ff\db;
  */
 abstract class trigger{
 	public function __construct(protected concept $concept){}
-	protected function configName(): string{
-		return $this->concept->source['db'] ?? 'default';
+	private function conceptFor(string $name): concept{
+		$reg = ddd::registry($name);
+		if($reg === null) return $this->concept;
+		[$colCfg, $entCfg] = $reg;
+		$colArr = is_string($colCfg) ? ($colCfg::CONCEPT ?? []) : ($colCfg ?? []);
+		$entArr = is_string($entCfg) ? ($entCfg::CONCEPT ?? []) : ($entCfg ?? []);
+		return new concept($name, $colArr, $entArr);
 	}
 	protected function realField(string $field): string{
-		return $field === 'id' ? ($this->concept->source['primary'] ?? 'id') : $field;
+		return $field === 'id' ? (($this->concept['source'] ?? [])['primary'] ?? 'id') : $field;
 	}
 	/** concept scopes → sql() where 条件（expression 格式） */
 	protected function buildWhere(): array{
 		$conditions = [];
-		foreach($this->concept->scopes as [$field, $value, $op]){
+		foreach(($this->concept['scopes'] ?? []) as [$field, $value, $op]){
 			$rf = $this->realField($field);
 			$conditions[] = match ($op) {
 				'eq' => ['eq', $rf, $value],
@@ -39,7 +44,7 @@ abstract class trigger{
 	}
 	/** 应用排序到查询数组（options sort/desc 覆盖 concept order） */
 	protected function applyOrder(array &$query, ?array $options = []): void{
-		$order = $options['sort'] ?? $this->concept->order ?? null;
+		$order = $options['sort'] ?? $this->concept['order'] ?? null;
 		if(!$order) return;
 		$desc = $options['desc'] ?? 'DESC';
 		if(is_string($order)) $query['order'] = [$this->realField($order) => $desc];
@@ -53,37 +58,27 @@ abstract class trigger{
 	 * 铁律 #1：查重属于触发层职责，concept 层不碰数据库。
 	 */
 	protected function applyRules(string $conceptName, array $data): array{
-		$cfg = ddd::registry($conceptName);
-		if(is_string($cfg)) $cfg = $cfg::CONCEPT;
-		if(!$cfg) return $data;
-		$mutators = $cfg['mutators'] ?? [];
+		$c = $this->conceptFor($conceptName);
+		if(!isset($c['source'])) return $data;
+		$mutators = $c['mutators'] ?? [];
 		foreach($mutators as $field => $fn){
 			if(array_key_exists($field, $data) && $fn instanceof \Closure){
 				$data[$field] = $fn($data[$field]);
 			}
 		}
-		$primary = $cfg['source']['primary'] ?? 'id';
-		foreach(($cfg['uniques'] ?? ['id']) as $field){
+		$primary = $c['source']['primary'] ?? 'id';
+		foreach(($c['uniques'] ?? ['id']) as $field){
 			if($field === $primary) continue;
 			if(array_key_exists($field, $data)){
-				$table = $cfg['source']['table'];
+				$table = $c['source']['table'];
 				$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $table, 'where' => [$field => $data[$field]]];
-				$n = db($query, 'value', $this->configName());
+				$n = db($query, 'value', $c['source']['db'] ?? 'default');
 				if(is_numeric($n) && (int)$n > 0){
 					throw new \DomainException("ddd: 字段 '$field' 值重复（概念 '$conceptName'）");
 				}
 			}
 		}
 		return $data;
-	}
-	protected function applyUpdate(): bool{
-		$fields = $this->concept->update ?? [];
-		if(!$fields) return false;
-		$query = ['UPDATE', 'from' => $this->concept->source['table'], 'set' => $fields];
-		$where = $this->buildWhere();
-		if(!$where) return false;
-		$query['where'] = $where;
-		return db($query, 'ok', $this->configName()) === true;
 	}
 	/**
 	 * 解析数据中的 $ref 标记：优先取 refs 已知值；否则取 pending 回填的自增 id（若已回填）；
@@ -96,8 +91,8 @@ abstract class trigger{
 				if(isset($refIds[$concept])){
 					$data[$field] = $refIds[$concept];
 				}
-				elseif(isset($this->concept->refs[$concept][$f])){
-					$data[$field] = $this->concept->refs[$concept][$f];
+				elseif(isset(($this->concept['refs'] ?? [])[$concept][$f])){
+					$data[$field] = $this->concept['refs'][$concept][$f];
 				}
 				else{
 					throw new \DomainException("ddd: 依赖 '{$val['$ref']}' 缺失（上游未落库或值未提供）");
@@ -107,11 +102,10 @@ abstract class trigger{
 		return $data;
 	}
 	protected function insert(string $conceptName, array $data): ?int{
-		$cfg = ddd::registry($conceptName);
-		if(is_string($cfg)) $cfg = $cfg::CONCEPT;
-		$cfg = $cfg ?? $this->concept->__serialize();
-		$query = ['INSERT', 'table' => $cfg['source']['table'], 'value' => $data];
-		$id = db($query, 'id', $this->configName());
+		$c = $this->conceptFor($conceptName);
+		if(!isset($c['source'])) throw new \DomainException("ddd: 概念 '$conceptName' 未定义数据源");
+		$query = ['INSERT', 'table' => $c['source']['table'], 'value' => $data];
+		$id = db($query, 'id', $c['source']['db'] ?? 'default');
 		return is_numeric($id) ? (int)$id : null;
 	}
 	/**
@@ -120,22 +114,22 @@ abstract class trigger{
 	 */
 	public function persist(): int|bool|null{
 		$refIds = [];
-		foreach($this->concept->pending as $p){
+		foreach(($this->concept['pending'] ?? []) as $p){
 			$concept = $p['concept'];
 			$data = $this->resolveRefs($p['data'] ?? [], $refIds);
 			$data = $this->applyRules($concept, $data);
 			$id = $this->insert($concept, $data);
 			if($id !== null) $refIds[$concept] = $id;
 		}
-		if($this->concept->create !== null){
-			$data = $this->concept->create;
-			if($this->concept->update !== null) $data = [...$data, ...$this->concept->update];
-			foreach($this->concept->scopes as $s){
+		if(($create = $this->concept['create']) !== null){
+			$data = $create;
+			if(($update = $this->concept['update']) !== null) $data = [...$data, ...$update];
+			foreach(($this->concept['scopes'] ?? []) as $s){
 				if($s[2] === 'eq' && !array_key_exists($s[0], $data)) $data[$s[0]] = $s[1];
 			}
-			foreach($this->concept->viaFill as $targetField => $ref){
+			foreach(($this->concept->viaFill ?? []) as $targetField => $ref){
 				if(!array_key_exists($targetField, $data)){
-					$up = $this->concept->refs[$ref['concept']][$ref['field']] ?? null;
+					$up = ($this->concept['refs'] ?? [])[$ref['concept']][$ref['field']] ?? null;
 					if($up !== null) $data[$targetField] = $up;
 				}
 			}
@@ -143,7 +137,14 @@ abstract class trigger{
 			$data = $this->applyRules($this->concept->name, $data);
 			return $this->insert($this->concept->name, $data);
 		}
-		if($this->concept->update !== null) return $this->applyUpdate();
+		if(($fields = $this->concept['update']) !== null){
+			if(!$fields) return false;
+			$source = $this->concept['source'];
+			$where = $this->buildWhere();
+			if(!$where) return false;
+			$query = ['UPDATE', 'from' => $source['table'], 'set' => $fields, 'where' => $where];
+			return db($query, 'ok', $source['db'] ?? 'default') === true;
+		}
 		return null;
 	}
 }

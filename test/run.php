@@ -7,8 +7,8 @@ declare(strict_types=1);
 $base = __DIR__;
 $files = [
 	'concept.php',
-	'concept/collection.php',
-	'concept/entity.php',
+	'collection.php',
+	'entity.php',
 	'trigger.php',
 	'trigger/collection.php',
 	'trigger/entity.php',

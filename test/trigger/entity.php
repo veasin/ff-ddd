@@ -5,7 +5,7 @@ include __DIR__ . '/../../vendor/autoload.php';
 require_once __DIR__ . '/../bootstrap.php';
 require_once __DIR__ . '/../fakes.php';
 use ff\ddd\ddd;
-use ff\ddd\concept\entity;
+use ff\ddd\entity;
 use ff\ddd\trigger\entity as entityTrigger;
 use function ff\ddd\test\install_fake_db;
 use function ff\test;
@@ -21,15 +21,15 @@ $find = function(string $prefix) use($fake): ?array{
 
 // get 未命中
 $fake->log = [];
-$r = ddd::of('corp/user')->id(5)->then->get();
+$r = ddd::collection('corp/user')->id(5)->then->get();
 test('entityTrigger get 未命中 = null', $r, null);
-test('get SQL', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `corp_users` WHERE `id` = 5 ORDER BY `created_at` DESC');
+test('get SQL', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `corp_users` WHERE `id` = 5');
 test('get params', $fake->log[0]['params'] ?? null, []);
 
 // persist create：断言 INSERT + password 已 hash
 $fake->log = [];
 $fake->resetSeq();
-$uid = ddd::of('corp/user')->create(['email' => 'e@b.com', 'password' => 'secret'])->then->persist();
+$uid = ddd::collection('corp/user')->create(['email' => 'e@b.com', 'password' => 'secret'])->then->persist();
 test('entityTrigger persist 返回 id（假自增）', is_int($uid), true);
 $uniqueFind = $find('SELECT COUNT(*)');
 test('create 唯一键查重 WHERE email', $uniqueFind['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users` WHERE `email` = \'e@b.com\'');
@@ -41,27 +41,27 @@ test('create INSERT params', $ins['params'] ?? null, []);
 
 // exists / count：走 WHERE id 的 COUNT 路径
 $fake->log = [];
-ddd::of('corp/user')->id($uid)->then->exists();
+ddd::collection('corp/user')->id($uid)->then->exists();
 test('exists SQL', $fake->log[0]['sql'] ?? '', "SELECT COUNT(*) FROM `corp_users` WHERE `id` = {$uid}");
 test('exists params', $fake->log[0]['params'] ?? null, []);
 
 // update（单体）
 $fake->log = [];
-ddd::of('corp/user')->id($uid)->update(['nick_name' => '新名'])->then->persist();
+ddd::collection('corp/user')->id($uid)->update(['nick_name' => '新名'])->then->persist();
 test('单体 update SQL', $fake->log[0]['sql'] ?? '', "UPDATE `corp_users` SET `nick_name` = '新名' WHERE `id` = {$uid}");
 test('单体 update params', $fake->log[0]['params'] ?? null, []);
 
 // delete
 $fake->log = [];
-ddd::of('corp/user')->id($uid)->then->delete();
+ddd::collection('corp/user')->id($uid)->then->delete();
 test('delete SQL', $fake->log[0]['sql'] ?? '', "DELETE FROM `corp_users` WHERE `id` = {$uid}");
 test('delete params', $fake->log[0]['params'] ?? null, []);
 
 // persist 有 pending 走依赖链
 $fake->log = [];
 $fake->resetSeq();
-$u2 = ddd::of('corp/user')->create(['email' => 'e2@b.com', 'password' => 'x'])->then->persist();
-$tokId = ddd::of('corp/user')->id($u2)->tokens()->create(['token' => 't2', 'client' => 'web'])->then->persist();
+$u2 = ddd::collection('corp/user')->create(['email' => 'e2@b.com', 'password' => 'x'])->then->persist();
+$tokId = ddd::collection('corp/user')->id($u2)->tokens()->create(['token' => 't2', 'client' => 'web'])->then->persist();
 test('实体关系内 pending 持久化返回 token id', is_int($tokId), true);
 $tokIns = $find('INSERT INTO `corp_user_tokens`');
 test('pending 回填 user_id 进 token INSERT', $tokIns['sql'] ?? '', "INSERT INTO `corp_user_tokens` (`token`, `client`, `user_id`) VALUES ('t2', 'web', {$u2})");

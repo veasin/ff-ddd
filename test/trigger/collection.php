@@ -42,7 +42,7 @@ $makeCountFake = function(int $count) use($fake): object{
 
 // list（不分页）：发出 SELECT，返回 ['count', 'list']
 $fake->log = [];
-$r = ddd::of('corp/user')->then->list(['page' => false]);
+$r = ddd::collection('corp/user')->then->list(['page' => false]);
 test('list 不分页 SQL', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `corp_users` ORDER BY `created_at` DESC');
 test('list 不分页 params', $fake->log[0]['params'] ?? null, []);
 test('list 返回 [count, list]', array_key_exists('count', $r) && array_key_exists('list', $r), true);
@@ -53,7 +53,7 @@ test('list 不分页 count=count(list)', $r['count'], count($r['list']));
 $fake->log = [];
 $countFake = $makeCountFake(35);
 \ff\container('#resource/pdo:', fn() => $countFake);
-$r = ddd::of('corp/user')->then->list(['page' => 2, 'max' => 10]);
+$r = ddd::collection('corp/user')->then->list(['page' => 2, 'max' => 10]);
 test('分页 COUNT SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users`');
 test('分页 COUNT params', $fake->log[0]['params'] ?? null, []);
 test('分页 SELECT SQL', $fake->log[1]['sql'] ?? '', 'SELECT * FROM `corp_users` ORDER BY `created_at` DESC LIMIT 10 OFFSET 10');
@@ -65,7 +65,7 @@ test('分页返回 count=35', $r['count'], 35);
 $fake->log = [];
 $countFakeZero = $makeCountFake(0);
 \ff\container('#resource/pdo:', fn() => $countFakeZero);
-$r = ddd::of('corp/user')->then->list(['page' => 1, 'max' => 20]);
+$r = ddd::collection('corp/user')->then->list(['page' => 1, 'max' => 20]);
 test('count=0 COUNT SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users`');
 test('count=0 无第二条查询', $fake->log[1] ?? null, null);
 test('count=0 返回空 list', $r['list'], []);
@@ -76,20 +76,20 @@ test('count=0 返回空 list', $r['list'], []);
 
 // count：发出 COUNT(*)（集合视角，无 WHERE）
 $fake->log = [];
-ddd::of('corp/user')->then->count();
+ddd::collection('corp/user')->then->count();
 test('count SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users`');
 test('count params', $fake->log[0]['params'] ?? null, []);
 
 // exists：走 count 路径
 $fake->log = [];
-ddd::of('corp/user')->id(1)->then->exists();
+ddd::collection('corp/user')->id(1)->then->exists();
 test('exists SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users` WHERE `id` = 1');
 test('exists params', $fake->log[0]['params'] ?? null, []);
 
 // persist 依赖链：corp -> users -> tokens（pending 仅上游 create 态 + $ref 回填）
 $fake->log = [];
 $fake->resetSeq();
-$tid = ddd::of('corp')->id(5)->users()
+$tid = ddd::collection('corp')->id(5)->users()
 	->create(['email' => 'u5@b.com', 'password' => 'x'])
 	->tokens()
 	->create(['token' => 'tok-xxx', 'client' => 'web'])
@@ -114,21 +114,21 @@ test('依赖链 token INSERT params', $tokenInsert['params'] ?? null, []);
 // update（批量）：断言 UPDATE SQL
 $fake->log = [];
 $fake->resetSeq();
-ddd::of('corp/user')->create(['email' => 'a5@b.com', 'password' => 'x', 'corp_id' => 5, 'status' => 1])->then->persist();
-ddd::of('corp')->id(5)->users()->active()->update(['status' => 0])->then->persist();
+ddd::collection('corp/user')->create(['email' => 'a5@b.com', 'password' => 'x', 'corp_id' => 5, 'status' => 1])->then->persist();
+ddd::collection('corp')->id(5)->users()->active()->update(['status' => 0])->then->persist();
 $upd = $find('UPDATE `corp_users`');
 test('批量 update SQL', $upd['sql'] ?? '', 'UPDATE `corp_users` SET `status` = 0 WHERE `corp_id` = 5 AND `status` = 1');
 test('批量 update params', $upd['params'] ?? null, []);
 
 // delete（按范围）：断言 DELETE SQL
 $fake->log = [];
-ddd::of('corp/user')->id(9)->then->delete();
+ddd::collection('corp/user')->id(9)->then->delete();
 test('delete SQL', $fake->log[0]['sql'] ?? '', 'DELETE FROM `corp_users` WHERE `id` = 9');
 test('delete params', $fake->log[0]['params'] ?? null, []);
 
 // delete 取消待创建（create 态）：不发出任何 SQL
 $fake->log = [];
-$cancel = ddd::of('corp/user')->create(['email' => 'cancel@b.com', 'password' => 'z']);
+$cancel = ddd::collection('corp/user')->create(['email' => 'cancel@b.com', 'password' => 'z']);
 $cancel->then->delete();
 test('delete 取消待创建不发出任何 SQL', $fake->log, []);
 

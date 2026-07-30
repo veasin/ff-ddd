@@ -16,8 +16,8 @@ composer require veasin/ff-ddd
 | 术语 | 说明 |
 |------|------|
 | 概念 | 领域模型最小单元，由 `ddd::define()` 定义，概念名全小写 `/` 分隔，如 `corp/user` |
-| 集合 | 概念的一组实例，可被范围方法分割 |
-| 单体 | 集合经 `id()`/`create()` 缩小到的唯一元素 |
+| 集合 | 概念的一组实例，可被范围方法分割，`ddd::collection(name)` 开链 |
+| 单体 | 集合经 `id()`/`create()` 缩小到的唯一元素，`ddd::entity(name)` 开链 |
 | 范围 | 对集合的筛选条件，链上每一步都在叠加 |
 | 关系 | 概念间的关联（从属导航），触发根转化 + 范围转换 |
 | 配置 | 概念的全部定义，then 前链式操作的最终产物 |
@@ -29,29 +29,127 @@ composer require veasin/ff-ddd
 
 ## 配置结构
 
-`ddd::define(name, $config)` 接收以下结构（`mixed` 表示任意 PHP 值；`Op` 见范围运算符）：
+`ddd::define(name, $colCfg, $entCfg)` 将集合与单体配置分离为第二、三参数，各自独立归一化、独立存储，不合并。
+
+### 子类型
 
 ```typescript
+// 范围项：在某字段 field 上施加一次筛选
+//   op 缺省 'eq'；顺序固定 [field, value, op?]
+type ScopeItem = [field: string, value: unknown, op?: string];
+
+// 范围定义 = 范围方法返回值：
+//   · ScopeItem —— 字面范围项
+//   · 闭包      —— 运行时追加范围项
+type Def = ScopeItem | ((c: Concept) => void);
+
 type Op = 'eq' | 'ne' | 'gt' | 'ge' | 'lt' | 'le' | 'like' | 'in' | 'not_in' | 'is_null' | 'not_null';
 
-type ConceptConfig = {
-  source?:    { table: string; primary?: string };                    // 数据表与主键，默认主键 'id'
-  scopes?:    Record<string, [field: string, value: mixed, op?: Op]>; // 范围：字段=值（op 默认 'eq'）
-  relations?: Record<string, { concept: string; via?: Record<string, string> }>; // 关系：目标概念 + 外键映射
-  rules?:     Record<string, Array<'required' | 'unique' | 'hash'>>;   // 一级校验规则
-  order?:     [field: string, dir: 'asc' | 'desc'] | null;            // 默认排序
-  uniques?:   string[];                                                // 唯一字段（findUnique 依据），默认 ['id']
-  base?:      string;                                                  // 继承另一概念名（复用其配置）
-  trigger?:   string;                                                  // 自定义触发类（集合需继承 trigger\collection，单体需继承 trigger\entity；lv0 配置注入）
-  entity?:    string;                                                  // 自定义 entity 类（集合专有；id/create/findUnique fork 目标，需继承 concept\entity；lv0 配置注入）
+type RelationDef = {
+  concept: string;                        // 目标概念（类名或注册概念名）
+  via: Record<string, string>;            // map：targetField => currentField
 };
-
-// 显式定义（类形态）：概念类把上述结构写在 public const array CONFIG 里，再用 ddd::define(name, 类::class) 注册
 ```
 
-- `scopes` 的 `[field, value, op?]`：`value` 为 `null` 时通常配合 `op` 表达区间/空值（如 `['created_at', null, 'desc']` 仅排序用）。
-- `relations.via`：`{父字段 => 子字段}`，关系导航时做范围转换与依赖链外键回填。
-- `base`：派生概念继承父配置，子项优先；子某 key 为 `null` 即删父项（整体或 scopes/relations 单项缩减）。
+### 集合配置（colConfig，第二参数）
+
+```typescript
+interface ColConfig {
+  base?:    string | null;                                         // 继承父集合；合并时子优先、子 null 删父对应项
+  source:   { table: string; primary?: string; db?: string };      // 数据源；primary 默认 'id'，db 默认 'default'
+  defs:     Record<string, Def>;                                   // map：method => Def（范围方法定义）
+  mutators: Record<string, (v: unknown) => unknown>;              // map：field => 闭包（persist 前作用）
+  uniques:  string[];                                              // 唯一键；默认 ['id']
+  order:    null | string | Record<string, 'asc' | 'desc'>;        // 默认排序
+  entity?:  string;                                                // id()/create()/findUnique() fork 目标 entity 类
+  trigger?: string;                                                // 自定义集合 Trigger 类
+  // —— 运行时状态（链式构建自动填充，不写死在定义中） ——
+  scopes:   ScopeItem[];                                           // 已应用范围项
+  update:   Record<string, unknown> | null;                        // 当前概念瞬态更新
+  pending:  Pending[];                                             // 仅上游 create 态（内联 data 快照）
+  refs:     Record<string, Record<string, unknown>>;               // concept => (field => value) 上游瞬态包
+}
+```
+
+```php
+ddd::define('corp/user', [
+    'source'    => ['table' => 'corp_users', 'primary' => 'id', 'db' => 'default'],
+    'defs'      => ['active' => ['status', 1], 'newest' => ['created_at', null, 'desc']],
+    'uniques'   => ['id', 'email'],
+    'mutators'  => ['password' => static fn($v) => password_hash($v, PASSWORD_DEFAULT)],
+    'order'     => 'created_at',
+    'entity'    => UserEnt::class,
+    // 'base'   => 'base/user',
+], null);
+```
+
+### 单体配置（entConfig，第三参数）
+
+```typescript
+interface EntConfig {
+  base?:     string | null;                                         // 继承父单体；合并时子优先、子 null 删父对应项
+  relations: Record<string, RelationDef>;                           // map：method => RelationDef（关系定义）
+  mutators:  Record<string, (v: unknown) => unknown>;              // 优先读自身，fallback 到 colConfig
+  uniques:   string[];                                              // 唯一键；优先读自身，fallback 到 colConfig
+  trigger?:  string;                                                // 自定义实体 Trigger 类
+  // —— 运行时状态（链式构建自动填充） ——
+  scopes:    ScopeItem[];                                           // 已应用范围项
+  create:    Record<string, unknown> | null;                        // 当前概念构造数据；存在即 create 态
+  update:    Record<string, unknown> | null;                        // 当前概念瞬态更新
+  pending:   Pending[];                                             // 仅上游 create 态（内联 data 快照）
+  refs:      Record<string, Record<string, unknown>>;               // concept => (field => value) 上游瞬态包
+}
+```
+
+```php
+ddd::define('corp/user', null, [
+    'source'    => ['table' => 'corp_users', 'primary' => 'id', 'db' => 'default'],
+    'relations' => ['tokens' => ['concept' => 'corp/user/token', 'via' => ['user_id' => 'id']]],
+    'uniques'   => ['id', 'email'],
+    'mutators'  => ['password' => static fn($v) => password_hash($v, PASSWORD_DEFAULT)],
+    // 'base'   => 'base/user',
+]);
+```
+
+### 字段归属
+
+| 字段 | colConfig | entConfig | 说明 |
+|------|-----------|-----------|------|
+| `source` | ✅ | ✅ | 实体构造时 ent→col fallback |
+| `defs` | ✅ | ❌ | 集合专属 |
+| `relations` | ❌ | ✅ | 单体专属 |
+| `uniques` | ✅ | ✅ | 实体构造时 ent→col fallback |
+| `mutators` | ✅ | ✅ | 实体构造时 ent→col fallback |
+| `order` | ✅ | ❌ | 仅集合配置持有 |
+| `base` | ✅ | ✅ | 同类型继承（col→col, ent→ent） |
+
+> **配置分离强制规则**：colConfig 不含 `relations`/`create`；entConfig 不含 `defs`/`entity`。`normalize()` 阶段强制执行（传入即剥离）。
+
+### 视图构造 fallback
+
+实体构造时，最终配置 = entConfig 为基底，以下共享字段若 entConfig 不存在则从 colConfig 回退读取：
+
+```
+final.source   = entConfig.source   ?? colConfig.source   ?? 默认
+final.uniques  = entConfig.uniques  ?? colConfig.uniques  ?? ['id']
+final.mutators = entConfig.mutators ?? colConfig.mutators ?? []
+```
+
+共享字段仅 `source`、`uniques`、`mutators` 三项。`order` 不属于共享字段——实体没有默认排序。
+
+### base 继承
+
+`base` 仅同类型继承（colConfig→父 colConfig，entConfig→父 entConfig），不跨类型：
+- 父项某 key 为数组（`defs`/`relations`）则逐项合并，子优先；子值为 `null` 删除父对应项
+- 非数组字段直接覆盖
+- `base` 继承关系在 `normalize()` 阶段解析展开，展开后 `base` 字段被移除
+
+### 正常化（normalize）拆分
+
+集合和单体各自独立归一化：
+
+- **`normalizeCol`**：`defs`→`[]`，`mutators`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；`uniques`→`['id']`；剥离 `relations`/`create`
+- **`normalizeEnt`**：`relations`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；剥离 `defs`/`entity`/`order`
 
 ## 自定义 Trigger 扩展
 
@@ -77,7 +175,7 @@ ddd::define('dirs', [
 ]);
 
 // 3. 使用：链式走到 then，自动返回自定义 Trigger 实例
-$dir = ddd::of('dirs')->id(5)->then->launch();
+$dir = ddd::collection('dirs')->id(5)->then->launch();
 ```
 
 同样支持集合 Trigger 扩展（继承 `trigger\collection`）。若需自定义 Entity（如有额外导航方法），配置 `entity` 指定 fork 目标：
@@ -95,32 +193,36 @@ ddd::define('dirs', [
 use function ff\{container, db};
 use ff\ddd\ddd;
 
-// 1. 注册概念（一切显式；支持的配置 key：source / scopes / relations / rules / order / uniques）
-//    集合概念名用复数（corps / corp/users）以暗示"一组实例"；单体由 id()/create() 缩小得到
+// 1. 注册概念（集合与单体配置分离）
 ddd::define('corps', [
     'source'   => ['table' => 'corps', 'primary' => 'id'],
+], [
     'relations'=> ['users' => ['concept' => 'corp/users', 'via' => ['id' => 'corp_id']]],
 ]);
 ddd::define('corp/users', [
     'source'   => ['table' => 'corp_users', 'primary' => 'id'],
-    'order'    => ['created_at', 'desc'],
-    'rules'    => ['email' => ['required', 'unique'], 'password' => ['required', 'hash']],
-    'relations'=> ['tokens' => ['concept' => 'corp/user/token', 'via' => ['id' => 'user_id']]],
-    'scopes'   => ['active' => ['status', 1], 'newest' => ['created_at', null, 'desc']],
+    'order'    => ['created_at' => 'desc'],
+    'uniques'  => ['id', 'email'],
+    'mutators' => ['password' => static fn($v) => password_hash($v, PASSWORD_DEFAULT)],
+    'defs'     => ['active' => ['status', 1], 'newest' => ['created_at', null, 'desc']],
+], [
+    'relations'=> ['tokens' => ['concept' => 'corp/user/token', 'via' => ['user_id' => 'id']]],
 ]);
-ddd::define('corp/user/token', ['source' => ['table' => 'corp_user_tokens', 'primary' => 'id']]);
+ddd::define('corp/user/token', [
+    'source' => ['table' => 'corp_user_tokens', 'primary' => 'id'],
+]);
 
-// 2. 列表（集合，范围方法 active() 来自配置的 scopes）
-ddd::of('corp/users')->active()->then->get();
+// 2. 列表（集合，范围方法 active() 来自配置的 defs）
+ddd::collection('corp/users')->active()->then->get();
 
-// 3. 读取单体（of() 按链状态返回可识别的 collection/entity；then 后再分流到对应 trigger）
-ddd::of('corp/users')->id(5)->then->get();
+// 3. 读取单体
+ddd::collection('corp/users')->id(5)->then->get();
 
-// 4. 新建（一级 rules：required/unique/hash 自动生效）
-ddd::of('corp/users')->create(['email' => 'a@b.com', 'password' => 'secret'])->then->persist();
+// 4. 新建（一级 rules：unique/mutators 自动生效）
+ddd::collection('corp/users')->create(['email' => 'a@b.com', 'password' => 'secret'])->then->persist();
 
 // 5. 关联创建（依赖链自动处理：先 persist user 得 id，再回填 token.user_id）
-ddd::of('corps')
+ddd::collection('corps')
     ->id(5)
     ->users()
     ->create(['email' => 'u@b.com', 'password' => 'x'])
@@ -129,25 +231,39 @@ ddd::of('corps')
     ->then->persist();   // 返回 token 的持久化结果
 
 // 6. 更新 / 删除 / 计数 / 存在性
-ddd::of('corp/users')->id(5)->update(['nick_name' => '新名'])->then->persist();
-ddd::of('corp/users')->id(5)->then->delete();
-ddd::of('corp/users')->active()->then->count();
-ddd::of('corp/users')->findUnique(['email' => 'a@b.com'])->then->exists();
+ddd::collection('corp/users')->id(5)->update(['nick_name' => '新名'])->then->persist();
+ddd::collection('corp/users')->id(5)->then->delete();
+ddd::collection('corp/users')->active()->then->count();
+ddd::collection('corp/users')->findUnique(['email' => 'a@b.com'])->then->exists();
 
-// 7. 配置继承（base）：基于 corp/users 派生 vip 用户集合，复用其全部配置
+// 7. 配置继承（base）
 ddd::define('corp/vip/users', [
-    'base'   => 'corp/users',                  // 继承 corp/users 的 source/rules/relations/...
-    'scopes' => ['vip' => ['is_vip', 1]],      // 叠加 vip 范围（父项 scopes 保留；单项置 null 可缩减）
+    'base'   => 'corp/users',
+    'defs'   => ['vip' => ['is_vip', 1]],
 ]);
-ddd::of('corp/vip/users')->vip()->then->get();   // vip() 来自 base 派生后的 scopes
+ddd::collection('corp/vip/users')->vip()->then->get();
 
-// 8. 显式定义（类形态）：概念类把配置写在常量里，并用 base 复用父概念（等同示例 7）
-class VipUsers extends \ff\ddd\node\collection{
-    public const array CONFIG = [
+// 8. 显式定义（类形态）
+class VipUsers extends \ff\ddd\collection{
+    public const array CONCEPT = [
         'base'   => 'corp/users',
-        'scopes' => ['vip' => ['is_vip', 1]],
+        'defs'   => ['vip' => ['is_vip', 1]],
     ];
 }
-ddd::define('corp/vip2/users', VipUsers::class);   // 注册即映射：概念名 → 节点类
-ddd::of('corp/vip2/users')->vip()->then->get();    // vip() 来自 base 派生后的 scopes
+ddd::define('corp/vip2/users', VipUsers::class);
+ddd::collection('corp/vip2/users')->vip()->then->get();
 ```
+
+## IDE 辅助
+
+```bash
+# 自动生成 .phpstorm.meta.php + _ddd.php（桩类命名空间 _ddd）
+php vendor/bin/ddd.php
+
+# 监控模式：文件变动自动重生成
+php vendor/bin/ddd.php --watch
+```
+
+生成 PhpStorm 元数据（override / expectedArguments / registerArgumentsSet），
+以及 IDE 桩类（`_ddd` 命名空间，`@method` 标注 defs / relations / 自定义方法）。
+支持 lv1 class 反射 + base 继承链合并。`collection()` 和 `entity()` 各自独立提示列表。
