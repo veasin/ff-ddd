@@ -83,6 +83,6 @@ class entity extends concept{
 	}
 	/** 触发：返回单体触发对象（数据操作层） */
 	public object $then {
-		get => new entityTrigger(clone $this);
+		get => new ($this->trigger ?? entityTrigger::class)(clone $this);
 	}
 }

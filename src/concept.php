@@ -29,6 +29,8 @@ abstract class concept{
 	protected(set) array $refs = [];            // 上游瞬态包：concept => [field => value]
 	protected(set) array $viaFill = [];            // 当前概念已知值填充映射：targetField => [concept, field]（relation 已知值分支）
 	protected(set) array $pendingRef = [];            // 当前概念依赖上游回填的字段：targetField => [concept, field]
+	protected(set) ?string $trigger = null;            // 自定义触发类名（lv0 配置注入；entity 需继承 trigger\entity，collection 需继承 trigger\collection）
+	protected(set) ?string $entity = null;             // 自定义 entity 类名（lv0 配置注入；collection fork 目标，需继承 concept\entity）
 	/** 构造：传入配置数组（lv0 或序列化产物）则据此建概念；否则取自身 CONCEPT 常量（lv1 子类） */
 	public function __construct(?array $cfg = null, ?string $name = null){
 		$this->hydrate($cfg ?? static::CONCEPT ?? [], $name);
@@ -51,6 +53,8 @@ abstract class concept{
 		$this->refs = $cfg['refs'] ?? [];
 		$this->viaFill = $cfg['viaFill'] ?? [];
 		$this->pendingRef = $cfg['pendingRef'] ?? [];
+		$this->trigger = $cfg['trigger'] ?? null;
+		$this->entity = $cfg['entity'] ?? null;
 	}
 	/**
 	 * 视图派生（唯一入口，统一替代旧 collection()/entity()）：序列化当前状态为纯数组，灌入目标视图类新实例，隔离。
@@ -85,6 +89,8 @@ abstract class concept{
 			'refs' => $this->refs,
 			'viaFill' => $this->viaFill,
 			'pendingRef' => $this->pendingRef,
+			'trigger' => $this->trigger,
+			'entity' => $this->entity,
 		], fn($v) => $v !== null && $v !== []);
 	}
 	/** 反序列化：据等价纯数据数组重建概念状态 */

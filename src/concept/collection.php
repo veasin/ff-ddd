@@ -19,7 +19,7 @@ class collection extends concept{
 	/** 范围添加 id = val（强调单体），返回 entity 视图（克隆状态，隔离） */
 	public function id(mixed $val): entity{
 		$this->scopes[] = ['id', $val, 'eq'];
-		return $this->fork(entity::class);
+		return $this->fork($this->entity ?? entity::class);
 	}
 	/** 追加当前概念自身构造数据，转 entity 视图（克隆状态，隔离） */
 	public function create(array $data): entity{
@@ -28,7 +28,7 @@ class collection extends concept{
 		}
 		$this->pendingRef = [];
 		$this->create = $data;
-		return $this->fork(entity::class);
+		return $this->fork($this->entity ?? entity::class);
 	}
 	/** 待修改字段（集合/单体通用） */
 	public function update(array $data): static{
@@ -41,7 +41,7 @@ class collection extends concept{
 			if(!in_array($f, $this->uniques, true)) throw new \InvalidArgumentException("ddd: 字段 '$f' 不在 uniques 中，无法用于 findUnique");
 			$this->scopes[] = [$f, $v, 'eq'];
 		}
-		return $this->fork(entity::class);
+		return $this->fork($this->entity ?? entity::class);
 	}
 	/** 范围方法兜底（配置 defs），未匹配则报错 */
 	public function __call(string $name, array $args): static{
@@ -64,6 +64,6 @@ class collection extends concept{
 	}
 	/** 触发：返回集合触发对象（数据操作层） */
 	public object $then {
-		get => new collectionTrigger(clone $this);
+		get => new ($this->trigger ?? collectionTrigger::class)(clone $this);
 	}
 }

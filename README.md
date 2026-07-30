@@ -42,6 +42,8 @@ type ConceptConfig = {
   order?:     [field: string, dir: 'asc' | 'desc'] | null;            // 默认排序
   uniques?:   string[];                                                // 唯一字段（findUnique 依据），默认 ['id']
   base?:      string;                                                  // 继承另一概念名（复用其配置）
+  trigger?:   string;                                                  // 自定义触发类（集合需继承 trigger\collection，单体需继承 trigger\entity；lv0 配置注入）
+  entity?:    string;                                                  // 自定义 entity 类（集合专有；id/create/findUnique fork 目标，需继承 concept\entity；lv0 配置注入）
 };
 
 // 显式定义（类形态）：概念类把上述结构写在 public const array CONFIG 里，再用 ddd::define(name, 类::class) 注册
@@ -50,6 +52,42 @@ type ConceptConfig = {
 - `scopes` 的 `[field, value, op?]`：`value` 为 `null` 时通常配合 `op` 表达区间/空值（如 `['created_at', null, 'desc']` 仅排序用）。
 - `relations.via`：`{父字段 => 子字段}`，关系导航时做范围转换与依赖链外键回填。
 - `base`：派生概念继承父配置，子项优先；子某 key 为 `null` 即删父项（整体或 scopes/relations 单项缩减）。
+
+## 自定义 Trigger 扩展
+
+业务方法（如 `launch()`、`toggleSkip()`）属于"找到实体后的数据操作"，应放在 Trigger 上。通过 lv0 配置注入 `trigger` 即可，不必绕三层继承：
+
+```php
+use ff\ddd\ddd;
+use ff\ddd\trigger\entity as entityTrigger;
+
+// 1. 自定义 Trigger：继承单体触发基类，写业务方法
+class DirsTrigger extends entityTrigger {
+    public function launch(): array {
+        $dir = $this->get();            // 复用原生 get()
+        // ... 执行业务逻辑（文件系统、exec 等）
+        return $dir;
+    }
+}
+
+// 2. lv0 配置注入 trigger 类名
+ddd::define('dirs', [
+    'source'  => ['table' => 'dirs', 'primary' => 'id'],
+    'trigger' => DirsTrigger::class,
+]);
+
+// 3. 使用：链式走到 then，自动返回自定义 Trigger 实例
+$dir = ddd::of('dirs')->id(5)->then->launch();
+```
+
+同样支持集合 Trigger 扩展（继承 `trigger\collection`）。若需自定义 Entity（如有额外导航方法），配置 `entity` 指定 fork 目标：
+
+```php
+ddd::define('dirs', [
+    'source' => ['table' => 'dirs', 'primary' => 'id'],
+    'entity' => DirsEntity::class,   // id()/create()/findUnique() fork 到 DirsEntity
+]);
+```
 
 ## 快速开始
 
