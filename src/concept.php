@@ -16,13 +16,13 @@ class concept implements \ArrayAccess{
 	public function offsetExists(mixed $offset): bool{
 		return match ($this->type) {
 			'col' => isset($this->collection[$offset]),
-			'ent' => in_array($offset, ['source', 'uniques', 'mutators'], true) ? isset($this->entity[$offset]) || isset($this->collection[$offset]) : isset($this->entity[$offset]),
+			'ent' => in_array($offset, ['source', 'uniques', 'mutators', 'with'], true) ? isset($this->entity[$offset]) || isset($this->collection[$offset]) : isset($this->entity[$offset]),
 		};
 	}
 	public function offsetGet(mixed $offset): mixed{
 		$val = match ($this->type) {
 			'col' => $this->collection[$offset] ?? null,
-			'ent' => in_array($offset, ['source', 'uniques', 'mutators'], true) ? ($this->entity[$offset] ?? $this->collection[$offset] ?? null) : ($this->entity[$offset] ?? null),
+			'ent' => in_array($offset, ['source', 'uniques', 'mutators', 'with'], true) ? ($this->entity[$offset] ?? $this->collection[$offset] ?? null) : ($this->entity[$offset] ?? null),
 		};
 		if($offset === 'source' && $val === null){
 			throw new \DomainException("ddd: 概念 '{$this->name}' 未定义数据源");

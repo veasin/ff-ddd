@@ -53,6 +53,45 @@ abstract class trigger{
 			foreach($order as $field => $dir) $query['order'][$this->realField((string)$field)] = strtoupper((string)$dir);
 		}
 	}
+	/** 解析目标概念的源表名（lv0 数组 / lv1 类），未定义或无 source 返回 null */
+	private function tableFor(string $name): ?string{
+		$reg = ddd::registry($name);
+		if($reg === null) return null;
+		[$colCfg] = $reg;
+		$arr = is_string($colCfg) ? ($colCfg::CONCEPT ?? []) : ($colCfg ?? []);
+		return $arr['source']['table'] ?? null;
+	}
+	/**
+	 * 应用 with 查询级联：把 concept['with'][$name] 段翻译为 join 查询。
+	 * 主表不设别名（字段用表名限定）；join 表别名 = 关联名（配置 key）；带出字段输出 "{别名}.{字段}"。
+	 * 生效时改写 $query['fields']/$query['join'] 并返回 true；$name 为 null、段缺失或为空则不改写返回 false。
+	 */
+	protected function applyWith(array &$query, ?string $name): bool{
+		if($name === null) return false;
+		$joins = ($this->concept['with'] ?? [])[$name] ?? [];
+		if(!$joins) return false;
+		$source = $this->concept['source'];
+		$query['fields'] = ["{$source['table']}.*"];
+		$query['join'] = [];
+		foreach($joins as $alias => $jd){
+			if($jd === null) continue;
+			$tTable = isset($jd['concept']) ? $this->tableFor($jd['concept']) : null;
+			if($tTable === null) throw new \DomainException("ddd: with '{$alias}' 关联概念未定义数据源");
+			$via = $jd['via'] ?? [];
+			if(!$via) throw new \DomainException("ddd: with '{$alias}' 缺少 via 配置");
+			$on = [];
+			foreach($via as $tf => $cf) $on["{$alias}.{$tf}"] = $cf;
+			$query['join'][] = [
+				'table' => [$alias => $tTable],
+				'on' => $on,
+				'type' => $jd['type'] ?? 'LEFT',
+			];
+			$fields = $jd['fields'] ?? null;
+			if($fields === null) $query['fields'][] = "{$alias}.*";
+			else foreach($fields as $f) $query['fields']["{$alias}.{$f}"] = "{$alias}.{$f}";
+		}
+		return true;
+	}
 	/**
 	 * 写入前处理（纯数据层）：mutators 字段转换 + 顶层 uniques 查重。
 	 * 铁律 #1：查重属于触发层职责，concept 层不碰数据库。

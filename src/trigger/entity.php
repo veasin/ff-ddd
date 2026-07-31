@@ -12,11 +12,12 @@ class entity extends trigger{
 	/**
 	 * 读取单体（单行；未命中返回 null）。
 	 * options: select(string|array), sort(string|array), desc(string)
+	 * $with：with 配置段名（默认 'get'），null 禁用、其他字符串读自定义段。
 	 */
-	public function get(array $options = []): ?array{
+	public function get(array $options = [], ?string $with = 'get'): ?array{
 		$source = $this->concept['source'];
 		$query = ['SELECT', 'from' => $source['table']];
-		if(isset($options['select'])) $query['fields'] = $options['select'];
+		if(!$this->applyWith($query, $with) && isset($options['select'])) $query['fields'] = $options['select'];
 		$where = $this->buildWhere();
 		if($where) $query['where'] = $where;
 		$this->applyOrder($query, $options);

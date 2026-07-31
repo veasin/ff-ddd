@@ -67,4 +67,28 @@ $tokIns = $find('INSERT INTO `corp_user_tokens`');
 test('pending 回填 user_id 进 token INSERT', $tokIns['sql'] ?? '', "INSERT INTO `corp_user_tokens` (`token`, `client`, `user_id`) VALUES ('t2', 'web', {$u2})");
 test('pending 回填 token INSERT params', $tokIns['params'] ?? null, []);
 
+// with 查询级联（get 段 join；单体 from col fallback）
+ddd::define('blog/user', ['source' => ['table' => 'blog_users', 'primary' => 'id']], null);
+ddd::define('blog/post', [
+	'source' => ['table' => 'posts', 'primary' => 'id'],
+	'with'   => [
+		'get' => [
+			'author' => [
+				'concept' => 'blog/user',
+				'via'     => ['user_id' => 'id'],
+				'fields'  => ['name', 'avatar'],
+			],
+		],
+	],
+], []);
+
+$fake->log = [];
+ddd::collection('blog/post')->id(5)->then->get();
+test('get with join SQL', $fake->log[0]['sql'] ?? '', 'SELECT `posts`.*, `author`.`name` `author`.`name`, `author`.`avatar` `author`.`avatar` FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`) WHERE `id` = 5');
+test('get with join params', $fake->log[0]['params'] ?? null, []);
+
+$fake->log = [];
+ddd::collection('blog/post')->id(5)->then->get([], null);
+test('get with 禁用（null）回退单表', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `posts` WHERE `id` = 5');
+
 test();

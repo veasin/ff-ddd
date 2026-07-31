@@ -132,4 +132,92 @@ $cancel = ddd::collection('corp/user')->create(['email' => 'cancel@b.com', 'pass
 $cancel->then->delete();
 test('delete 取消待创建不发出任何 SQL', $fake->log, []);
 
+// with 查询级联（list 段 join；主表不设别名，join 表别名 = 关联名，输出 别名.字段）
+ddd::define('blog/user', ['source' => ['table' => 'blog_users', 'primary' => 'id']], null);
+ddd::define('blog/post', [
+	'source' => ['table' => 'posts', 'primary' => 'id'],
+	'order'  => ['created_at' => 'desc'],
+	'defs'   => ['active' => ['status', 1]],
+	'with'   => [
+		'list'     => [
+			'author' => [
+				'concept' => 'blog/user',
+				'via'     => ['user_id' => 'id'],
+				'fields'  => ['name', 'avatar'],
+			],
+		],
+		'custom'   => [
+			'author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id'], 'fields' => ['name']],
+		],
+		'defaults' => [
+			'author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']],
+		],
+	],
+], null);
+
+$fake->log = [];
+ddd::collection('blog/post')->active()->then->list(['page' => false]);
+test('list with join SQL（主表限定 + 别名.字段 + where/order 无前缀）', $fake->log[0]['sql'] ?? '', 'SELECT `posts`.*, `author`.`name` `author`.`name`, `author`.`avatar` `author`.`avatar` FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`) WHERE `status` = 1 ORDER BY `created_at` DESC');
+test('list with join params', $fake->log[0]['params'] ?? null, []);
+
+// with 分页：count 始终单表单表不 join
+\ff\resource\pdo(null);
+$fake->log = [];
+$countFakeW = $makeCountFake(3);
+\ff\container('#resource/pdo:', fn() => $countFakeW);
+ddd::collection('blog/post')->then->list(['page' => 1, 'max' => 10]);
+test('list with 分页 COUNT 不 join', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `posts`');
+test('list with 分页 SELECT join', $fake->log[1]['sql'] ?? '', 'SELECT `posts`.*, `author`.`name` `author`.`name`, `author`.`avatar` `author`.`avatar` FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`) ORDER BY `created_at` DESC LIMIT 10 OFFSET 0');
+\ff\resource\pdo(null);
+\ff\container('#resource/pdo:', fn() => $fake);
+
+// with 自定义段 / 禁用 / 缺省 fields
+$fake->log = [];
+ddd::collection('blog/post')->then->list(['page' => false], 'custom');
+test('list with 自定义段', $fake->log[0]['sql'] ?? '', 'SELECT `posts`.*, `author`.`name` `author`.`name` FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`) ORDER BY `created_at` DESC');
+
+$fake->log = [];
+ddd::collection('blog/post')->then->list(['page' => false], 'defaults');
+test('list with 缺省 fields 输出 别名.*', $fake->log[0]['sql'] ?? '', 'SELECT `posts`.*, `author`.* FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`) ORDER BY `created_at` DESC');
+
+$fake->log = [];
+ddd::collection('blog/post')->then->list(['page' => false], null);
+test('list with 禁用（null）回退单表', $fake->log[0]['sql'] ?? '', 'SELECT * FROM `posts` ORDER BY `created_at` DESC');
+
+// with 多别名 join / 多条件 ON / INNER·RIGHT type / lv1 类 join 目标
+class BlogCategory extends \ff\ddd\collection{
+	public const array CONCEPT = ['source' => ['table' => 'blog_categories', 'primary' => 'id']];
+}
+ddd::define('blog/category', BlogCategory::class);
+ddd::define('blog/article', [
+	'source' => ['table' => 'articles', 'primary' => 'id'],
+	'with'   => [
+		'list'  => [
+			'author'   => [
+				'concept' => 'blog/user',
+				'via'     => ['user_id' => 'id', 'corp_id' => 'corp_id'],
+				'fields'  => ['name'],
+			],
+			'category' => [
+				'concept' => 'blog/category',
+				'via'     => ['category_id' => 'id'],
+				'type'    => 'INNER',
+			],
+		],
+		'right' => [
+			'cat' => ['concept' => 'blog/category', 'via' => ['category_id' => 'id'], 'type' => 'RIGHT', 'fields' => ['title']],
+		],
+	],
+], null);
+
+$fake->log = [];
+ddd::collection('blog/article')->then->list(['page' => false]);
+test('list with 多别名 join + 多条件 ON + INNER（lv1 类目标）', $fake->log[0]['sql'] ?? '', 'SELECT `articles`.*, `author`.`name` `author`.`name`, `category`.* FROM `articles` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id` AND `author`.`corp_id` = `corp_id`) INNER JOIN `blog_categories` `category` ON (`category`.`category_id` = `id`)');
+test('list with 多别名 join params', $fake->log[0]['params'] ?? null, []);
+
+$fake->log = [];
+ddd::collection('blog/article')->then->list(['page' => false], 'right');
+test('list with RIGHT join 自定义段', $fake->log[0]['sql'] ?? '', 'SELECT `articles`.*, `cat`.`title` `cat`.`title` FROM `articles` RIGHT JOIN `blog_categories` `cat` ON (`cat`.`category_id` = `id`)');
+test('list with RIGHT join params', $fake->log[0]['params'] ?? null, []);
+
 test();

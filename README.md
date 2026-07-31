@@ -49,6 +49,14 @@ type RelationDef = {
   concept: string;                        // 目标概念（类名或注册概念名）
   via: Record<string, string>;            // map：targetField => currentField
 };
+
+// with 关联项：查询时 JOIN 目标概念，带出主表之外的字段
+type WithJoin = {
+  concept: string;                        // 目标概念（类名或注册概念名）
+  via: Record<string, string>;            // map：targetField => currentField（JOIN ON）
+  fields?: string[];                      // 带出字段；缺省 = 全部（输出 别名.*）
+  type?: 'LEFT' | 'INNER' | 'RIGHT';      // join 类型；缺省 'LEFT'
+};
 ```
 
 ### 集合配置（colConfig，第二参数）
@@ -63,6 +71,7 @@ interface ColConfig {
   order:    null | string | Record<string, 'asc' | 'desc'>;        // 默认排序
   entity?:  string;                                                // id()/create()/findUnique() fork 目标 entity 类
   trigger?: string;                                                // 自定义集合 Trigger 类
+  with:     Record<string, Record<string, WithJoin>>;              // map：段名 => (别名 => 关联项)；list/get 为默认段
   // —— 运行时状态（链式构建自动填充，不写死在定义中） ——
   scopes:   ScopeItem[];                                           // 已应用范围项
   update:   Record<string, unknown> | null;                        // 当前概念瞬态更新
@@ -91,6 +100,7 @@ interface EntConfig {
   relations: Record<string, RelationDef>;                           // map：method => RelationDef（关系定义）
   mutators:  Record<string, (v: unknown) => unknown>;              // 优先读自身，fallback 到 colConfig
   uniques:   string[];                                              // 唯一键；优先读自身，fallback 到 colConfig
+  with?:     Record<string, Record<string, WithJoin>>;              // 同 colConfig；定义时整数组遮蔽 col，未定义读 col
   trigger?:  string;                                                // 自定义实体 Trigger 类
   // —— 运行时状态（链式构建自动填充） ——
   scopes:    ScopeItem[];                                           // 已应用范围项
@@ -120,6 +130,7 @@ ddd::define('corp/user', null, [
 | `relations` | ❌ | ✅ | 单体专属 |
 | `uniques` | ✅ | ✅ | 实体构造时 ent→col fallback |
 | `mutators` | ✅ | ✅ | 实体构造时 ent→col fallback |
+| `with` | ✅ | ✅ | 独立存储不合并；读取时整数组 ent→col fallback |
 | `order` | ✅ | ❌ | 仅集合配置持有 |
 | `base` | ✅ | ✅ | 同类型继承（col→col, ent→ent） |
 
@@ -137,19 +148,67 @@ final.mutators = entConfig.mutators ?? colConfig.mutators ?? []
 
 共享字段仅 `source`、`uniques`、`mutators` 三项。`order` 不属于共享字段——实体没有默认排序。
 
+`with` 为特例：**独立存储、不做构造期合并**，仅在读取时由 concept 整数组 fallback（`ent.with ?? col.with`）。entity 定义了 `with` 则整数组遮蔽 col（不按段回退）；未定义则读 col 的 `with`。
+
 ### base 继承
 
 `base` 仅同类型继承（colConfig→父 colConfig，entConfig→父 entConfig），不跨类型：
 - 父项某 key 为数组（`defs`/`relations`）则逐项合并，子优先；子值为 `null` 删除父对应项
-- 非数组字段直接覆盖
+- 非数组字段直接覆盖（`with` 属此类——整键替换，不做段级合并）
 - `base` 继承关系在 `normalize()` 阶段解析展开，展开后 `base` 字段被移除
 
 ### 正常化（normalize）拆分
 
 集合和单体各自独立归一化：
 
-- **`normalizeCol`**：`defs`→`[]`，`mutators`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；`uniques`→`['id']`；剥离 `relations`/`create`
-- **`normalizeEnt`**：`relations`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；剥离 `defs`/`entity`/`order`
+- **`normalizeCol`**：`defs`→`[]`，`mutators`→`[]`，`with`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；`uniques`→`['id']`；剥离 `relations`/`create`
+- **`normalizeEnt`**：`relations`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；剥离 `defs`/`entity`/`order`。`with` 不设默认值——未定义则不存，从而保证 concept 读取时能 fallback 到 col
+
+## with 查询级联
+
+`with` 用于"查询主概念时同时 JOIN 关联概念、带出额外字段"。配置在集合（默认），单体可额外定义（整数组遮蔽集合）。
+
+```php
+ddd::define('blog/post', [
+    'source' => ['table' => 'posts', 'primary' => 'id'],
+    'with'   => [
+        'list' => [                       // list() 默认读取的段
+            'author' => [                 // 别名 = join 表别名
+                'concept' => 'blog/user',
+                'via'     => ['user_id' => 'id'],  // targetField => currentField（ON 条件）
+                'fields'  => ['name', 'avatar'],   // 带出字段；缺省 = 全部（别名.*）
+            ],
+        ],
+        'get' => [...],                   // get() 默认读取的段
+        '自定义段' => [...],
+    ],
+], null);
+```
+
+**返回形态**：主表不设别名（`SELECT posts.*`），join 表别名 = 配置 key，带出字段输出 `别名.字段`：
+
+```sql
+SELECT `posts`.*, `author`.`name` `author`.`name`, `author`.`avatar` `author`.`avatar`
+FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`)
+```
+
+**trigger 签名**（末尾参数 = with 段名）：
+
+- `list(array $options = [], ?string $with = 'list')` —— `null` 禁用、其他字符串读自定义段
+- `get(array $options = [], ?string $with = 'get')` —— 同上
+
+规则：
+- `with` 生效时 `options['select']` 被忽略（带出字段由 with 生成）
+- 分页 `list()` 的 count 始终单表单表，不 join
+- `$with === null` 回退普通单表查询
+- join 目标概念无数据源或 via 为空 → `DomainException`（铁律 #5 构建错误致命化）
+
+```php
+ddd::collection('blog/post')->then->list(['page' => 1]);       // list 段
+ddd::collection('blog/post')->then->list(['page' => 1], 'custom'); // 自定义段
+ddd::collection('blog/post')->then->list(['page' => 1], null); // 禁用
+ddd::collection('blog/post')->id(5)->then->get();              // get 段
+```
 
 ## 自定义 Trigger 扩展
 
@@ -252,6 +311,13 @@ class VipUsers extends \ff\ddd\collection{
 }
 ddd::define('corp/vip2/users', VipUsers::class);
 ddd::collection('corp/vip2/users')->vip()->then->get();
+
+// 9. with 查询级联（list 默认段；自定义段名见上文）
+ddd::define('blog/post', [
+    'source' => ['table' => 'posts', 'primary' => 'id'],
+    'with'   => ['list' => ['author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id'], 'fields' => ['name']]]],
+]);
+ddd::collection('blog/post')->then->list(['page' => 1]);  // JOIN 带出 author.name
 ```
 
 ## IDE 辅助

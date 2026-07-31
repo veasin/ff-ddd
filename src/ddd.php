@@ -90,6 +90,7 @@ class ddd{
 			$def['defs'] ??= [];
 			$def['mutators'] ??= [];
 			$def['uniques'] ??= ['id'];
+			$def['with'] ??= [];
 			$def['scopes'] ??= [];
 			$def['pending'] ??= [];
 			$def['refs'] ??= [];

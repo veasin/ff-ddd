@@ -13,13 +13,14 @@ class collection extends trigger{
 	/**
 	 * 列表（含分页）。
 	 * options: select(string|array), sort(string|array), desc(string), page(int|false), max(int)
+	 * $with：with 配置段名（默认 'list'），null 禁用、其他字符串读自定义段；count 始终单表单表不 join。
 	 * page===false 不分页：先查 list，count=list.count；否则先查 count(*)，>0 再查 list。
 	 * 返回 ['count' => int, 'list' => array]。
 	 */
-	public function list(array $options = []): array{
+	public function list(array $options = [], ?string $with = 'list'): array{
 		$source = $this->concept['source'];
 		$query = ['SELECT', 'from' => $source['table']];
-		if(isset($options['select'])) $query['fields'] = $options['select'];
+		if(!$this->applyWith($query, $with) && isset($options['select'])) $query['fields'] = $options['select'];
 		$where = $this->buildWhere();
 		if($where) $query['where'] = $where;
 		$this->applyOrder($query, $options);

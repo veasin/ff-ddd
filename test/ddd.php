@@ -98,4 +98,58 @@ $inh2 = ddd::registry('vip/user');
 test('base→类名：继承 source', ($inh2[0]['source']['table'] ?? null), 'corp_users');
 test('base→类名：子 defs 追加', ($inh2[0]['defs']['active'] ?? null), ['is_vip', 1]);
 
+// with 配置：col normalize 默认 [] / base 整键替换 / ent 整数组 fallback（entity 定义时整数组遮蔽 col）
+ddd::reset();
+ddd::define('blog/user', ['source' => ['table' => 'blog_users', 'primary' => 'id']], null);
+ddd::define('base/blog/post', [
+	'source' => ['table' => 'posts', 'primary' => 'id'],
+	'with'   => [
+		'list' => ['a' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
+	],
+], null);
+ddd::define('blog/post', [
+	'base'  => 'base/blog/post',
+	'with'  => [
+		'list' => ['b' => ['concept' => 'blog/user', 'via' => ['post_id' => 'id']]],
+		'get'  => ['c' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
+	],
+], []);
+$w = ddd::registry('blog/post')[0]['with'] ?? null;
+test('normalize col with 默认存在', is_array($w), true);
+test('base 继承 with：整键替换（父 list.a 不再存在）', !isset($w['list']['a']), true);
+test('base 继承 with：子 list.b 保留', isset($w['list']['b']), true);
+test('base 继承 with：子 get.c 保留', isset($w['get']['c']), true);
+
+// ent 整数组 fallback：entity 未定义 with 时读取 col 的 with
+ddd::reset();
+ddd::define('fb/user', ['source' => ['table' => 'fb_users', 'primary' => 'id']], null);
+ddd::define('fb/post', [
+	'source' => ['table' => 'fb_posts', 'primary' => 'id'],
+	'with'   => [
+		'list' => ['a' => ['concept' => 'fb/user', 'via' => ['user_id' => 'id'], 'fields' => ['name']]],
+		'get'  => ['b' => ['concept' => 'fb/user', 'via' => ['user_id' => 'id']]],
+	],
+], []);
+$entC = conceptOf(ddd::collection('fb/post')->id(1));
+test('ent with fallback：整数组继承 col', ($entC['with']['list']['a']['fields'] ?? null), ['name']);
+test('ent with fallback：get 段继承 col', isset($entC['with']['get']['b']), true);
+
+// entity 自定 with：整数组遮蔽 col，不按段回退
+ddd::reset();
+ddd::define('sh/user', ['source' => ['table' => 'sh_users', 'primary' => 'id']], null);
+ddd::define('sh/post', [
+	'source' => ['table' => 'sh_posts', 'primary' => 'id'],
+	'with'   => [
+		'list' => ['a' => ['concept' => 'sh/user', 'via' => ['user_id' => 'id']]],
+		'get'  => ['b' => ['concept' => 'sh/user', 'via' => ['user_id' => 'id']]],
+	],
+], [
+	'with' => [
+		'get' => ['c' => ['concept' => 'sh/user', 'via' => ['user_id' => 'id']]],
+	],
+]);
+$entC2 = conceptOf(ddd::entity('sh/post'));
+test('ent 自定 with：col 的 list 段被遮蔽', !isset($entC2['with']['list']), true);
+test('ent 自定 with：get 段取 entity', isset($entC2['with']['get']['c']), true);
+
 test();
