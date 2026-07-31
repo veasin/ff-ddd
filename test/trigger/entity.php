@@ -84,7 +84,7 @@ ddd::define('blog/post', [
 
 $fake->log = [];
 ddd::collection('blog/post')->id(5)->then->get();
-test('get with join SQL', $fake->log[0]['sql'] ?? '', 'SELECT `posts`.*, `author`.`name` `author`.`name`, `author`.`avatar` `author`.`avatar` FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`) WHERE `id` = 5');
+test('get with join SQL', $fake->log[0]['sql'] ?? '', 'SELECT `posts`.*, `author`.`name`, `author`.`avatar` FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `posts`.`id`) WHERE `posts`.`id` = 5');
 test('get with join params', $fake->log[0]['params'] ?? null, []);
 
 $fake->log = [];

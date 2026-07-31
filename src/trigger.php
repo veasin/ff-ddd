@@ -10,6 +10,8 @@ use function ff\db;
  */
 abstract class trigger{
 	public function __construct(protected concept $concept){}
+	/** with join 生效时，主表 where/order 字段的前缀（主表无别名，用表名限定防歧义） */
+	protected string $qualify = '';
 	private function conceptFor(string $name): concept{
 		$reg = ddd::registry($name);
 		if($reg === null) return $this->concept;
@@ -25,7 +27,7 @@ abstract class trigger{
 	protected function buildWhere(): array{
 		$conditions = [];
 		foreach(($this->concept['scopes'] ?? []) as [$field, $value, $op]){
-			$rf = $this->realField($field);
+			$rf = $this->qualify . $this->realField($field);
 			$conditions[] = match ($op) {
 				'eq' => ['eq', $rf, $value],
 				'ne' => ['ne', $rf, $value],
@@ -47,10 +49,10 @@ abstract class trigger{
 		$order = $options['sort'] ?? $this->concept['order'] ?? null;
 		if(!$order) return;
 		$desc = $options['desc'] ?? 'DESC';
-		if(is_string($order)) $query['order'] = [$this->realField($order) => $desc];
+		if(is_string($order)) $query['order'] = [$this->qualify . $this->realField($order) => $desc];
 		elseif(is_array($order)){
 			$query['order'] = [];
-			foreach($order as $field => $dir) $query['order'][$this->realField((string)$field)] = strtoupper((string)$dir);
+			foreach($order as $field => $dir) $query['order'][$this->qualify . $this->realField((string)$field)] = strtoupper((string)$dir);
 		}
 	}
 	/** 解析目标概念的源表名（lv0 数组 / lv1 类），未定义或无 source 返回 null */
@@ -61,17 +63,28 @@ abstract class trigger{
 		$arr = is_string($colCfg) ? ($colCfg::CONCEPT ?? []) : ($colCfg ?? []);
 		return $arr['source']['table'] ?? null;
 	}
+	/** 主表限定符：source.table 带别名（如 'posts p'）取别名，否则取表名 */
+	private function qualifierFor(array $source): string{
+		return preg_match('/^(.+?)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)$/', $source['table'], $m)
+			? $m[2] : $source['table'];
+	}
 	/**
 	 * 应用 with 查询级联：把 concept['with'][$name] 段翻译为 join 查询。
-	 * 主表不设别名（字段用表名限定）；join 表别名 = 关联名（配置 key）；带出字段输出 "{别名}.{字段}"。
-	 * 生效时改写 $query['fields']/$query['join'] 并返回 true；$name 为 null、段缺失或为空则不改写返回 false。
+	 * 主表不设别名（字段用限定符限定：表带别名用别名，否则用表名）；join 表别名 = 关联名（配置 key）。
+	 * fields 为字段列表 → 直接输出 "{别名}.{字段}"（不设别名，重名自然覆盖）；
+	 * fields 为 "输出键 => 字段" → 重命名，输出 "{别名}.{字段}" AS "{输出键}"。
+	 * ON 条件中当前概念字段用主表限定符限定（防 join 表同名列歧义）；
+	 * 生效时改写 $query['fields']/$query['join'] 并返回 true，$name 为 null、段缺失或为空则不改写返回 false。
 	 */
 	protected function applyWith(array &$query, ?string $name): bool{
+		$this->qualify = '';
 		if($name === null) return false;
 		$joins = ($this->concept['with'] ?? [])[$name] ?? [];
 		if(!$joins) return false;
 		$source = $this->concept['source'];
-		$query['fields'] = ["{$source['table']}.*"];
+		$q = $this->qualifierFor($source);
+		$this->qualify = "{$q}.";
+		$query['fields'] = ["{$q}.*"];
 		$query['join'] = [];
 		foreach($joins as $alias => $jd){
 			if($jd === null) continue;
@@ -80,7 +93,7 @@ abstract class trigger{
 			$via = $jd['via'] ?? [];
 			if(!$via) throw new \DomainException("ddd: with '{$alias}' 缺少 via 配置");
 			$on = [];
-			foreach($via as $tf => $cf) $on["{$alias}.{$tf}"] = $cf;
+			foreach($via as $tf => $cf) $on["{$alias}.{$tf}"] = "{$q}.{$cf}";
 			$query['join'][] = [
 				'table' => [$alias => $tTable],
 				'on' => $on,
@@ -88,7 +101,10 @@ abstract class trigger{
 			];
 			$fields = $jd['fields'] ?? null;
 			if($fields === null) $query['fields'][] = "{$alias}.*";
-			else foreach($fields as $f) $query['fields']["{$alias}.{$f}"] = "{$alias}.{$f}";
+			else foreach($fields as $k => $f){
+				if(is_string($k)) $query['fields'][$k] = "{$alias}.{$f}";
+				else $query['fields'][] = "{$alias}.{$f}";
+			}
 		}
 		return true;
 	}

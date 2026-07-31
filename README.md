@@ -54,7 +54,7 @@ type RelationDef = {
 type WithJoin = {
   concept: string;                        // 目标概念（类名或注册概念名）
   via: Record<string, string>;            // map：targetField => currentField（JOIN ON）
-  fields?: string[];                      // 带出字段；缺省 = 全部（输出 别名.*）
+  fields?: string[] | Record<string, string>; // 带出字段；缺省 = 全部（输出 别名.*）；列表直接输出 别名.字段，key=>value 重命名
   type?: 'LEFT' | 'INNER' | 'RIGHT';      // join 类型；缺省 'LEFT'
 };
 ```
@@ -64,7 +64,7 @@ type WithJoin = {
 ```typescript
 interface ColConfig {
   base?:    string | null;                                         // 继承父集合；合并时子优先、子 null 删父对应项
-  source:   { table: string; primary?: string; db?: string };      // 数据源；primary 默认 'id'，db 默认 'default'
+  source:   { table: string; primary?: string; db?: string };      // 数据源；table 可带别名（'posts p'），primary 默认 'id'，db 默认 'default'
   defs:     Record<string, Def>;                                   // map：method => Def（范围方法定义）
   mutators: Record<string, (v: unknown) => unknown>;              // map：field => 闭包（persist 前作用）
   uniques:  string[];                                              // 唯一键；默认 ['id']
@@ -176,7 +176,7 @@ ddd::define('blog/post', [
             'author' => [                 // 别名 = join 表别名
                 'concept' => 'blog/user',
                 'via'     => ['user_id' => 'id'],  // targetField => currentField（ON 条件）
-                'fields'  => ['name', 'avatar'],   // 带出字段；缺省 = 全部（别名.*）
+                'fields'  => ['name', 'avatar'],   // 带出字段；缺省 = 全部（别名.*）；列表直接输出，key=>value 重命名
             ],
         ],
         'get' => [...],                   // get() 默认读取的段
@@ -185,11 +185,12 @@ ddd::define('blog/post', [
 ], null);
 ```
 
-**返回形态**：主表不设别名（`SELECT posts.*`），join 表别名 = 配置 key，带出字段输出 `别名.字段`：
+**返回形态**：主表不设别名（字段用限定符限定：表带别名用别名、否则用表名），join 表别名 = 配置 key。fields 为字段列表时直接输出 `别名.字段`（不设别名）；fields 为 `输出键 => 字段` 时重命名输出。join 生效时，ON / WHERE / ORDER BY 的字段一律用主表限定符限定（防同名列歧义）：
 
 ```sql
-SELECT `posts`.*, `author`.`name` `author`.`name`, `author`.`avatar` `author`.`avatar`
-FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `id`)
+SELECT `posts`.*, `author`.`name`, `author`.`avatar`
+FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `posts`.`id`)
+WHERE `posts`.`status` = 1 ORDER BY `posts`.`created_at` DESC
 ```
 
 **trigger 签名**（末尾参数 = with 段名）：
