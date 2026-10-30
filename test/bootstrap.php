@@ -2,13 +2,15 @@
 declare(strict_types=1);
 use ff\ddd\ddd;
 
+require_once __DIR__ . '/../src/db.php';
+
+use function ff\container;
+
 /**
- * 测试辅助：通过反射读取 collection/entity 内层 concept（protected 属性）
+ * 测试辅助：读取 collection/entity 内层 concept（public 属性）
  */
 function conceptOf(ff\ddd\collection|ff\ddd\entity $view): ff\ddd\concept{
-	$prop = (new \ReflectionObject($view))->getProperty('concept');
-	$prop->setAccessible(true);
-	return $prop->getValue($view);
+	return $view->concept;
 }
 
 /**
@@ -47,4 +49,55 @@ function registerConcepts(): void{
 		'source' => ['table' => 'corp_users', 'primary' => 'id'],
 		'defs'   => ['active' => ['status', 1], 'vip' => ['is_vip', 1]],
 	]);
+	ddd::define('blog/user', [
+		'source' => ['table' => 'blog_users', 'primary' => 'id'],
+	]);
+	ddd::define('blog/post', [
+		'source' => ['table' => 'posts', 'primary' => 'id'],
+		'order'  => ['created_at' => 'desc'],
+		'defs'   => ['active' => ['status', 1]],
+		'with'   => [
+			'list' => [
+				'author' => [
+					'concept' => 'blog/user',
+					'via'     => ['user_id' => 'id'],
+					'fields'  => ['name', 'avatar'],
+				],
+			],
+		],
+	], null);
+	ddd::define('blog/post', [
+		'source' => ['table' => 'posts', 'primary' => 'id'],
+		'order'  => ['created_at' => 'desc'],
+		'defs'   => ['active' => ['status', 1]],
+		'with'   => [
+			'list' => [
+				'author' => [
+					'concept' => 'blog/user',
+					'via'     => ['user_id' => 'id'],
+					'fields'  => ['name', 'avatar'],
+				],
+			],
+			'custom' => [
+				'author' => [
+					'concept' => 'blog/user',
+					'via'     => ['user_id' => 'id'],
+					'fields'  => ['name'],
+				],
+			],
+			'defaults' => [
+				'author' => [
+					'concept' => 'blog/user',
+					'via'     => ['user_id' => 'id'],
+				],
+			],
+			'rename' => [
+				'author' => [
+					'concept' => 'blog/user',
+					'via'     => ['user_id' => 'id'],
+					'fields'  => ['aname' => 'name'],
+				],
+			],
+		],
+	], null);
 }

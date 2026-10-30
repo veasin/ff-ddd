@@ -1,7 +1,7 @@
 # veasin/ff-ddd
 
 基于 **veasin/ff** 函数式框架的 DDD 业务建模层。
-概念配置驱动：**抽象与数据操作分离** —— `then` 之前只构建概念配置，`then` 触发才执行数据操作。
+概念配置驱动：**抽象与数据操作分离** —— `db` 静态类调用前只构建概念配置，`db` 静态类负责数据操作。
 
 ## 安装
 
@@ -20,11 +20,11 @@ composer require veasin/ff-ddd
 | 单体 | 集合经 `id()`/`create()` 缩小到的唯一元素，`ddd::entity(name)` 开链 |
 | 范围 | 对集合的筛选条件，链上每一步都在叠加 |
 | 关系 | 概念间的关联（从属导航），触发根转化 + 范围转换 |
-| 配置 | 概念的全部定义，then 前链式操作的最终产物 |
+| 配置 | 概念的全部定义，`db` 调用前链式操作的最终产物 |
 
 **铁律**
-1. 抽象与数据操作分离（`then` 前只构建配置）
-2. 集合 → 范围方法 → 新集合；单体 → 关系方法 → 集合/单体
+1. 抽象与数据操作分离（`db` 调用前只构建配置）
+2. 数据操作统一走 `ff\ddd\db` 静态类：`save` / `get` / `list` / `count` / `delete` / `exists`
 3. 一切显式，无自动推导（概念必须 `define`）
 
 ## 配置结构
@@ -70,7 +70,6 @@ interface ColConfig {
   uniques:  string[];                                              // 唯一键；默认 ['id']
   order:    null | string | Record<string, 'asc' | 'desc'>;        // 默认排序
   entity?:  string;                                                // id()/create()/findUnique() fork 目标 entity 类
-  trigger?: string;                                                // 自定义集合 Trigger 类
   with:     Record<string, Record<string, WithJoin>>;              // map：段名 => (别名 => 关联项)；list/get 为默认段
   // —— 运行时状态（链式构建自动填充，不写死在定义中） ——
   scopes:   ScopeItem[];                                           // 已应用范围项
@@ -101,7 +100,6 @@ interface EntConfig {
   mutators:  Record<string, (v: unknown) => unknown>;              // 优先读自身，fallback 到 colConfig
   uniques:   string[];                                              // 唯一键；优先读自身，fallback 到 colConfig
   with?:     Record<string, Record<string, WithJoin>>;              // 同 colConfig；定义时整数组遮蔽 col，未定义读 col
-  trigger?:  string;                                                // 自定义实体 Trigger 类
   // —— 运行时状态（链式构建自动填充） ——
   scopes:    ScopeItem[];                                           // 已应用范围项
   create:    Record<string, unknown> | null;                        // 当前概念构造数据；存在即 create 态
@@ -193,52 +191,68 @@ FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `posts`.`i
 WHERE `posts`.`status` = 1 ORDER BY `posts`.`created_at` DESC
 ```
 
-**trigger 签名**（末尾参数 = with 段名）：
+**`db` 静态类签名**（末尾参数 = with 段名）：
 
-- `list(array $options = [], ?string $with = 'list')` —— `null` 禁用、其他字符串读自定义段
-- `get(array $options = [], ?string $with = 'get')` —— 同上
+- `db::get(entity $node, array $opt = [], ?string $with = 'get')` —— `null` 禁用、其他字符串读自定义段
+- `db::list(collection $node, array $opt = [], ?string $with = 'list')` —— 同上
+- `db::save(collection|entity $node, array $opt = []): int|bool|null`
+- `db::count($node): int`
+- `db::delete(collection|entity $node): bool`
+- `db::exists(entity $node): bool`
 
 规则：
 - `with` 生效时 `options['select']` 被忽略（带出字段由 with 生成）
 - 分页 `list()` 的 count 始终单表单表，不 join
 - `$with === null` 回退普通单表查询
-- join 目标概念无数据源或 via 为空 → `DomainException`（铁律 #5 构建错误致命化）
+- join 目标概念无数据源或 via 为空 → `DomainException`（铁律 #4 构建错误致命化）
 
 ```php
-ddd::collection('blog/post')->then->list(['page' => 1]);       // list 段
-ddd::collection('blog/post')->then->list(['page' => 1], 'custom'); // 自定义段
-ddd::collection('blog/post')->then->list(['page' => 1], null); // 禁用
-ddd::collection('blog/post')->id(5)->then->get();              // get 段
+db::list(ddd::collection('blog/post'), ['page' => 1]);                          // list 段
+db::list(ddd::collection('blog/post'), ['page' => 1], 'custom');               // 自定义段
+db::list(ddd::collection('blog/post'), ['page' => 1], null);                   // 禁用
+db::get(ddd::collection('blog/post')->id(5));                                   // get 段
 ```
 
-## 自定义 Trigger 扩展
+## 数据操作 API
 
-业务方法（如 `launch()`、`toggleSkip()`）属于"找到实体后的数据操作"，应放在 Trigger 上。通过 lv0 配置注入 `trigger` 即可，不必绕三层继承：
+数据操作统一走 `ff\ddd\db` 静态类，直接调用 `ff\db()` 执行 SQL，不经 ext 派发：
 
 ```php
-use ff\ddd\ddd;
-use ff\ddd\trigger\entity as entityTrigger;
+use ff\ddd\db;
 
-// 1. 自定义 Trigger：继承单体触发基类，写业务方法
-class DirsTrigger extends entityTrigger {
-    public function launch(): array {
-        $dir = $this->get();            // 复用原生 get()
+// 创建 / 更新
+db::save(ddd::collection('corp/users')->create(['email' => 'a@b.com', 'password' => 'x']));
+db::save(ddd::collection('corp/users')->id(5)->update(['nick_name' => '新名']));
+
+// 查询
+db::get(ddd::collection('corp/users')->id(5));
+db::list(ddd::collection('corp/users')->active(), ['page' => 1, 'max' => 20], 'list');
+
+// 计数 / 存在性 / 删除
+db::count(ddd::collection('corp/users')->active());
+db::exists(ddd::collection('corp/users')->findUnique(['email' => 'a@b.com']));
+db::delete(ddd::collection('corp/users')->id(5));
+```
+
+管道符兼容：`$node |> db::save(...)`。
+
+## 自定义领域方法
+
+业务方法（如 `launch()`、`toggleSkip()`）属于"找到实体后的数据操作"，可直接写在领域服务类中，内部调用 `db::*`：
+
+```php
+use ff\ddd\db\db;
+
+class DirsService {
+    public function launch(int $id): array {
+        $dir = db::get(ddd::collection('dirs')->id($id));
         // ... 执行业务逻辑（文件系统、exec 等）
         return $dir;
     }
 }
-
-// 2. lv0 配置注入 trigger 类名
-ddd::define('dirs', [
-    'source'  => ['table' => 'dirs', 'primary' => 'id'],
-    'trigger' => DirsTrigger::class,
-]);
-
-// 3. 使用：链式走到 then，自动返回自定义 Trigger 实例
-$dir = ddd::collection('dirs')->id(5)->then->launch();
 ```
 
-同样支持集合 Trigger 扩展（继承 `trigger\collection`）。若需自定义 Entity（如有额外导航方法），配置 `entity` 指定 fork 目标：
+若需自定义 Entity（如有额外导航方法），配置 `entity` 指定 fork 目标：
 
 ```php
 ddd::define('dirs', [
@@ -273,35 +287,36 @@ ddd::define('corp/user/token', [
 ]);
 
 // 2. 列表（集合，范围方法 active() 来自配置的 defs）
-ddd::collection('corp/users')->active()->then->get();
+db::get(ddd::collection('corp/users')->active());
 
 // 3. 读取单体
-ddd::collection('corp/users')->id(5)->then->get();
+db::get(ddd::collection('corp/users')->id(5));
 
 // 4. 新建（一级 rules：unique/mutators 自动生效）
-ddd::collection('corp/users')->create(['email' => 'a@b.com', 'password' => 'secret'])->then->persist();
+db::save(ddd::collection('corp/users')->create(['email' => 'a@b.com', 'password' => 'secret']));
 
-// 5. 关联创建（依赖链自动处理：先 persist user 得 id，再回填 token.user_id）
-ddd::collection('corps')
-    ->id(5)
-    ->users()
-    ->create(['email' => 'u@b.com', 'password' => 'x'])
-    ->tokens()
-    ->create(['token' => 'xxx', 'client' => 'web'])
-    ->then->persist();   // 返回 token 的持久化结果
+// 5. 关联创建（依赖链自动处理：先 save user 得 id，再回填 token.user_id）
+db::save(
+    ddd::collection('corps')
+        ->id(5)
+        ->users
+        ->create(['email' => 'u@b.com', 'password' => 'x'])
+        ->tokens
+        ->create(['token' => 'xxx', 'client' => 'web'])
+);
 
 // 6. 更新 / 删除 / 计数 / 存在性
-ddd::collection('corp/users')->id(5)->update(['nick_name' => '新名'])->then->persist();
-ddd::collection('corp/users')->id(5)->then->delete();
-ddd::collection('corp/users')->active()->then->count();
-ddd::collection('corp/users')->findUnique(['email' => 'a@b.com'])->then->exists();
+db::save(ddd::collection('corp/users')->id(5)->update(['nick_name' => '新名']));
+db::delete(ddd::collection('corp/users')->id(5));
+db::count(ddd::collection('corp/users')->active());
+db::exists(ddd::collection('corp/users')->findUnique(['email' => 'a@b.com']));
 
 // 7. 配置继承（base）
 ddd::define('corp/vip/users', [
     'base'   => 'corp/users',
     'defs'   => ['vip' => ['is_vip', 1]],
 ]);
-ddd::collection('corp/vip/users')->vip()->then->get();
+db::get(ddd::collection('corp/vip/users')->vip());
 
 // 8. 显式定义（类形态）
 class VipUsers extends \ff\ddd\collection{
@@ -311,14 +326,14 @@ class VipUsers extends \ff\ddd\collection{
     ];
 }
 ddd::define('corp/vip2/users', VipUsers::class);
-ddd::collection('corp/vip2/users')->vip()->then->get();
+db::get(ddd::collection('corp/vip2/users')->vip());
 
 // 9. with 查询级联（list 默认段；自定义段名见上文）
 ddd::define('blog/post', [
     'source' => ['table' => 'posts', 'primary' => 'id'],
     'with'   => ['list' => ['author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id'], 'fields' => ['name']]]],
 ]);
-ddd::collection('blog/post')->then->list(['page' => 1]);  // JOIN 带出 author.name
+db::list(ddd::collection('blog/post'), ['page' => 1]);  // JOIN 带出 author.name
 ```
 
 ## IDE 辅助

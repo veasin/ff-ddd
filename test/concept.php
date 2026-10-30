@@ -33,8 +33,8 @@ $scopeRemove->setAccessible(true);
 $scopeRemove->invoke($c, 'id');
 test('scopeRemove 清空同名范围', count($cc->collection['scopes']), 0);
 
-$c->update(['nick' => 'x'])->update(['age' => 30]);
-test('update 多次合并', $cc->collection['update'], ['nick' => 'x', 'age' => 30]);
+$c2 = $c->update(['nick' => 'x'])->update(['age' => 30]);
+test('update 多次合并', $c2->concept->collection['update'], ['nick' => 'x', 'age' => 30]);
 
 $e = $c->create(['email' => 'a@b.com', 'password' => 'x']);
 $ec = conceptOf($e);
@@ -67,4 +67,4 @@ ddd::define('test/roundtrip', $rtArr['source'] ?? [], array_filter($rtArr, fn($k
 $rt2 = ddd::entity('test/roundtrip', $rtArr);
 test('round-trip 重建 create 态保留', conceptOf($rt2)->entity['create'], ['email' => 'rt@b.com', 'password' => 'x']);
 
-test();
+test() |> \ff\cli\report(...);

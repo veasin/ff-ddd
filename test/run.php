@@ -9,9 +9,6 @@ $files = [
 	'concept.php',
 	'collection.php',
 	'entity.php',
-	'trigger.php',
-	'trigger/collection.php',
-	'trigger/entity.php',
 	'ddd.php',
 	'exceptions.php',
 ];

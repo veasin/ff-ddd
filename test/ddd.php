@@ -7,6 +7,7 @@ use ff\ddd\ddd;
 use ff\ddd\collection;
 use ff\ddd\entity;
 use ff\ddd\concept;
+use ff\ddd\db;
 use function ff\ddd\test\install_fake_db;
 use function ff\test;
 
@@ -44,7 +45,7 @@ ddd::define('corp/user', UserCol::class, UserEnt::class);
 
 test('lv1 collection() 返回使用者集合视图类', ddd::collection('corp/user') instanceof UserCol, true);
 $fake->log = [];
-$uid2 = ddd::collection('corp/user')->create(['email' => 'lv1@b.com', 'password' => 'x'])->then->persist();
+$uid2 = db::save(ddd::collection('corp/user')->create(['email' => 'lv1@b.com', 'password' => 'x']));
 test('lv1 create 正常（假自增返回）', is_int($uid2), true);
 test('lv1 create 查重 SQL', $fake->log[0]['sql'] ?? '', "SELECT COUNT(*) FROM `corp_users` WHERE `email` = 'lv1@b.com'");
 $lv1Ins = $fake->log[1]['sql'] ?? '';
@@ -52,14 +53,14 @@ test('lv1 create INSERT 携带 email', str_contains($lv1Ins, "'lv1@b.com'"), tru
 test('lv1 create INSERT password 已 hash', str_contains($lv1Ins, '$2y$'), true);
 test('lv1 create params', $fake->log[1]['params'] ?? null, []);
 $fake->log = [];
-ddd::collection('corp/user')->create(['email' => 'lv1vip@b.com', 'password' => 'x', 'is_vip' => 1])->then->persist();
+db::save(ddd::collection('corp/user')->create(['email' => 'lv1vip@b.com', 'password' => 'x', 'is_vip' => 1]));
 $fake->log = [];
-$vipList = ddd::collection('corp/user')->vip()->then->list();
+$vipList = db::list(ddd::collection('corp/user')->vip());
 test('lv1 vip() COUNT SQL', $fake->log[0]['sql'] ?? '', 'SELECT COUNT(*) FROM `corp_users` WHERE `is_vip` = 1');
 test('lv1 vip() COUNT params', $fake->log[0]['params'] ?? null, []);
 
 $fake->log = [];
-$tokId = ddd::collection('corp/user')->id($uid2)->tokens()->create(['token' => 'lv1tok', 'client' => 'web'])->then->persist();
+$tokId = db::save(ddd::collection('corp/user')->id($uid2)->tokens->create(['token' => 'lv1tok', 'client' => 'web']));
 test('lv1 单体关系 tokens() 依赖链返回 id', is_int($tokId), true);
 test('lv1 tokens() INSERT SQL', $fake->log[0]['sql'] ?? '', "INSERT INTO `corp_user_tokens` (`token`, `client`, `user_id`) VALUES ('lv1tok', 'web', {$uid2})");
 test('lv1 tokens() INSERT params', $fake->log[0]['params'] ?? null, []);
@@ -84,7 +85,7 @@ test('base 继承 source', ($inh[0]['source']['table'] ?? null), 'corp_users');
 test('base 追加 defs（active 来自子）', ($inh[0]['defs']['active'] ?? null), ['is_vip', 1]);
 test('base 缩减生效（newest 已删）', !isset($inh[0]['defs']['newest']), true);
 $fake->log = [];
-ddd::collection('vip/user')->create(['email' => 'inh@b.com', 'password' => 'x', 'is_vip' => 1])->then->persist();
+db::save(ddd::collection('vip/user')->create(['email' => 'inh@b.com', 'password' => 'x', 'is_vip' => 1]));
 test('base 唯一键查重 SQL', $fake->log[0]['sql'] ?? '', "SELECT COUNT(*) FROM `corp_users` WHERE `email` = 'inh@b.com'");
 test('base 唯一键查重 params', $fake->log[0]['params'] ?? null, []);
 test('base INSERT SQL', $fake->log[1]['sql'] ?? '', "INSERT INTO `corp_users` (`email`, `password`, `is_vip`) VALUES ('inh@b.com', 'x', 1)");
@@ -152,4 +153,4 @@ $entC2 = conceptOf(ddd::entity('sh/post'));
 test('ent 自定 with：col 的 list 段被遮蔽', !isset($entC2['with']['list']), true);
 test('ent 自定 with：get 段取 entity', isset($entC2['with']['get']['c']), true);
 
-test();
+test() |> \ff\cli\report(...);

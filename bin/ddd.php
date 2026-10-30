@@ -482,7 +482,8 @@ class IdeGen{
 	private function generateStormMeta(): string{
 		$colNames = [];
 		$entNames = [];
-		foreach($this->concepts as $name => $c){
+		foreach($this->concepts as $name => $c){ echo "$name relations=" . json_encode($c["relations"] ?? []) . "
+";
 			if($c['has_col']) $colNames[] = $name;
 			if($c['has_ent']) $entNames[] = $name;
 		}
@@ -542,7 +543,8 @@ class IdeGen{
 		$lines[] = 'use ff\ddd\collection;';
 		$lines[] = 'use ff\ddd\entity;';
 		$lines[] = '';
-		foreach($this->concepts as $name => $c){
+		foreach($this->concepts as $name => $c){ echo "$name relations=" . json_encode($c["relations"] ?? []) . "
+";
 			$colClass = $this->stubClass($name, 'collection');
 			$entClass = $this->stubClass($name, 'entity');
 			$lines[] = $this->separatorLine($name);
@@ -553,7 +555,6 @@ class IdeGen{
 				$descExtra = $extraMethods ? '; custom: ' . implode(', ', $extraMethods) : '';
 				$lines[] = '/**';
 				$lines[] = " * $desc$descExtra";
-				$lines[] = ' * @property \ff\ddd\trigger\collection $then';
 				if($c['has_ent']){
 					$lines[] = " * @method $entClass id(mixed \$val)";
 					$lines[] = " * @method $entClass create(array \$data)";
@@ -575,10 +576,9 @@ class IdeGen{
 				$relDesc = $c['relations'] ? 'relations: ' . implode(', ', array_keys($c['relations'])) : '(无关系)';
 				$lines[] = '/**';
 				$lines[] = " * $name — $relDesc";
-				$lines[] = ' * @property \ff\ddd\trigger\entity $then';
 				foreach($c['relations'] as $relName => $target){
 					$targetClass = $this->stubClass($target, 'collection');
-					$lines[] = " * @method $targetClass $relName()";
+					$lines[] = " * @property $targetClass \$$relName";
 				}
 				$lines[] = ' */';
 				$lines[] = "class $entClass extends entity{}";

@@ -35,8 +35,7 @@ class ddd{
 		if($colCfg === null) throw new \DomainException("ddd: 概念 '$name' 未定义集合配置");
 		if(is_string($colCfg)){
 			if(!class_exists($colCfg)) throw new \DomainException("ddd: 集合类 '$colCfg' 不存在");
-			$cfg = array_merge($colCfg::CONCEPT ?? [], $set ?? []);
-			return new $colCfg($name, $cfg);
+			return new $colCfg($name, array_merge($colCfg::CONCEPT ?? [], $set ?? []));
 		}
 		return new collection($name, $set);
 	}
@@ -85,6 +84,7 @@ class ddd{
 			$def = $merged;
 			unset($def['base']);
 		}
+		unset($def['trigger']);
 		if($type === 'col'){
 			if(isset($def['source'])) $def['source']['primary'] ??= 'id';
 			$def['defs'] ??= [];

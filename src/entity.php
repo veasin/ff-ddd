@@ -2,11 +2,9 @@
 declare(strict_types=1);
 namespace ff\ddd;
 
-use ff\ddd\trigger\entity as entityTrigger;
-
 class entity{
 	public const array CONCEPT = [];
-	protected readonly concept $concept;
+	public readonly concept $concept;
 	public function __construct(?string $name = null, ?array $set = null){
 		if($name !== null){
 			[$colCfg, $entCfg] = ddd::registry($name);
@@ -38,53 +36,54 @@ class entity{
 			$this->concept = new concept(static::class, null, ddd::normalize(static::class, static::CONCEPT ?? throw new \DomainException("ddd: 单体未定义配置"), 'ent'));
 		}
 	}
-	public function update(array $data): static{
-		$cur = $this->concept->entity['update'] ?? null;
-		$this->concept->entity['update'] = $cur === null ? $data : [...$cur, ...$data];
-		return $this;
+	public function __clone(){
+		$this->concept = clone $this->concept;
 	}
-	public function __call(string $name, array $args): collection{
+	public function update(array $data): static{
+		$node = clone $this;
+		$cur = $node->concept->entity['update'] ?? null;
+		$node->concept->entity['update'] = $cur === null ? $data : [...$cur, ...$data];
+		return $node;
+	}
+	public function __get(string $name): mixed{
 		$rel = $this->concept->entity['relations'][$name] ?? null;
-		if(!$rel) throw new \BadMethodCallException("ddd: 概念 '{$this->concept->name}' 在单体上未定义关系 '$name'");
+		if(!$rel) throw new \BadMethodCallException("ddd: 概念 '{$this->concept->name}' 未定义关系 '$name'");
 		return ddd::collection($rel['concept'], $this->buildRelationSet($rel));
 	}
 	private function buildRelationSet(array $rel): array{
+		$ent = $this->concept->entity;
 		$oldName = $this->concept->name;
 		$via = $rel['via'] ?? [];
 		$target = $rel['concept'];
-		$reg = ddd::registry($target);
-		if($reg === null) throw new \DomainException("ddd: 未定义概念 '$target'");
+		if(ddd::registry($target) === null) throw new \DomainException("ddd: 未定义概念 '$target'");
 		$upstream = [];
-		foreach(($this->concept->entity['create'] ?? []) as $f => $v) $upstream[$f] = $v;
-		foreach(($this->concept->entity['update'] ?? []) as $f => $v) $upstream[$f] = $v;
-		foreach($this->concept->entity['scopes'] as $s) $upstream[$s[0]] = $s[1];
+		foreach(($ent['create'] ?? []) as $f => $v) $upstream[$f] = $v;
+		foreach(($ent['update'] ?? []) as $f => $v) $upstream[$f] = $v;
+		foreach($ent['scopes'] as $s) $upstream[$s[0]] = $s[1];
 		$rev = array_flip($via);
-		$scopes = array_values(array_filter(array_map(fn($s) => isset($rev[$s[0]]) ? [$rev[$s[0]], $s[1], $s[2]] : null, $this->concept->entity['scopes'])));
-		$refs = $this->concept->entity['refs'] ?? [];
+		$scopes = array_values(array_filter(array_map(fn($s) => isset($rev[$s[0]]) ? [$rev[$s[0]], $s[1], $s[2]] : null, $ent['scopes'])));
+		$refs = $ent['refs'] ?? [];
 		$viaFill = $this->concept->viaFill ?? [];
 		$pendingRef = $this->concept->pendingRef ?? [];
-		$pending = $this->concept->entity['pending'] ?? [];
+		$pending = $ent['pending'] ?? [];
 		foreach($via as $targetField => $currentField){
 			if(isset($upstream[$currentField])){
 				$refs[$oldName][$currentField] = $upstream[$currentField];
 				$viaFill[$targetField] = ['concept' => $oldName, 'field' => $currentField];
 				continue;
 			}
-			if(($this->concept->entity['create'] ?? null) === null) throw new \DomainException("ddd: 关系 '{$oldName}→{$rel['concept']}' 依赖 '{$oldName}.{$currentField}' 缺失（非 create 态无法回填）");
+			if(($ent['create'] ?? null) === null) throw new \DomainException("ddd: 关系 '{$oldName}→{$rel['concept']}' 依赖 '{$oldName}.{$currentField}' 缺失（非 create 态无法回填）");
 			$pendingRef[$targetField] = ['concept' => $oldName, 'field' => $currentField];
-			if(!in_array($oldName, array_column($pending, 'concept'), true)) $pending[] = ['concept' => $oldName, 'data' => $this->concept->entity['create']];
+			if(!in_array($oldName, array_column($pending, 'concept'), true)) $pending[] = ['concept' => $oldName, 'data' => $ent['create']];
 		}
 		return array_filter([
 			'scopes' => $scopes,
-			'create' => $this->concept->entity['create'] ?? null,
-			'update' => $this->concept->entity['update'] ?? null,
+			'create' => $ent['create'] ?? null,
+			'update' => $ent['update'] ?? null,
 			'pending' => $pending,
 			'refs' => $refs,
 			'viaFill' => $viaFill,
 			'pendingRef' => $pendingRef,
 		], fn($v) => $v !== null && $v !== []);
-	}
-	public object $then {
-		get => new ($this->concept->entity['trigger'] ?? entityTrigger::class)(clone $this->concept);
 	}
 }

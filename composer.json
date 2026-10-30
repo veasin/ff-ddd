@@ -12,7 +12,7 @@
 	],
 	"require": {
 		"php": ">=8.5",
-		"veasin/ff": ">=0.3.8"
+		"veasin/ff": ">=0.4.2"
 	},
 	"autoload": {
 		"psr-4": {
@@ -21,5 +21,8 @@
 	},
 	"bin": [
 		"bin/ddd.php"
-	]
+	],
+	"require-dev": {
+		"veasin/ff-cli": ">=0.1.0"
+	}
 }

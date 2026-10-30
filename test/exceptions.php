@@ -7,9 +7,10 @@ use ff\ddd\ddd;
 use ff\ddd\collection;
 use ff\ddd\entity;
 use ff\ddd\concept;
+use ff\ddd\db;
 use function ff\test;
-use function ff\ddd\test\install_fake_db;
 use function ff\resource\pdo;
+use function ff\ddd\test\install_fake_db;
 use ff\ddd\test\fake_pdo;
 use ff\ddd\test\fake_stmt;
 
@@ -40,16 +41,12 @@ $throws('集合未定义范围抛 BadMethodCallException',
 	fn() => ddd::collection('corp/user')->nopeScope(),
 	BadMethodCallException::class, "未定义范围 'nopeScope'");
 
-$throws('单体未定义关系抛 BadMethodCallException',
-	fn() => ddd::collection('corp/user')->id(1)->nopeRel(),
-	BadMethodCallException::class, "未定义关系 'nopeRel'");
-
 $throws('relation 目标概念未定义抛 DomainException',
-	fn() => ddd::define('a', [], ['relations' => ['b' => ['concept' => 'ghost/target', 'via' => ['x' => 'id']]]]) ?? ddd::collection('a')->id(1)->b(),
+	fn() => ddd::define('a', [], ['relations' => ['b' => ['concept' => 'ghost/target', 'via' => ['x' => 'id']]]]) ?? ddd::collection('a')->id(1)->b,
 	DomainException::class, "未定义概念 'ghost/target'");
 
 $throws('关系依赖缺失抛 DomainException',
-	fn() => ddd::define('dep/dst', ['source' => ['table' => 'd']]) ?? ddd::define('dep/src', ['source' => ['table' => 's']], ['relations' => ['dst' => ['concept' => 'dep/dst', 'via' => ['secret' => 'missing']]]]) ?? ddd::collection('dep/src')->id(1)->dst(),
+	fn() => ddd::define('dep/dst', ['source' => ['table' => 'd']]) ?? ddd::define('dep/src', ['source' => ['table' => 's']], ['relations' => ['dst' => ['concept' => 'dep/dst', 'via' => ['secret' => 'missing']]]]) ?? ddd::collection('dep/src')->id(1)->dst,
 	DomainException::class, "缺失（非 create 态无法回填）");
 
 test('字段值重复抛 DomainException',
@@ -67,7 +64,7 @@ test('字段值重复抛 DomainException',
 		\ff\container('#resource/pdo:', fn() => $real);
 		pdo(null);
 		try{
-			return ddd::collection('corp/user')->create(['email' => 'dupe@x.com', 'password' => 'x'])->then->persist();
+			return db::save(ddd::collection('corp/user')->create(['email' => 'dupe@x.com', 'password' => 'x']));
 		}finally{
 			\ff\container('#resource/pdo:', fn() => new fake_pdo());
 			pdo(null);
@@ -79,4 +76,4 @@ test('未定义范围中断不返回节点',
 	fn() => ddd::collection('corp/user')->nopeScope(),
 	function($e){ return $e instanceof BadMethodCallException; });
 
-test();
+test() |> \ff\cli\report(...);
