@@ -53,51 +53,19 @@ function registerConcepts(): void{
 		'source' => ['table' => 'blog_users', 'primary' => 'id'],
 	]);
 	ddd::define('blog/post', [
-		'source' => ['table' => 'posts', 'primary' => 'id'],
-		'order'  => ['created_at' => 'desc'],
-		'defs'   => ['active' => ['status', 1]],
-		'with'   => [
-			'list' => [
-				'author' => [
-					'concept' => 'blog/user',
-					'via'     => ['user_id' => 'id'],
-					'fields'  => ['name', 'avatar'],
-				],
+		'source' => [
+			'table'   => 'posts',
+			'primary' => 'id',
+			'views'   => [
+				'list'     => ['author' => ['fields' => ['name', 'avatar']]],
+				'custom'   => ['author' => ['fields' => ['name']]],
+				'defaults' => ['author' => []],
+				'rename'   => ['author' => ['fields' => ['aname' => 'name']]],
 			],
 		],
-	], null);
-	ddd::define('blog/post', [
-		'source' => ['table' => 'posts', 'primary' => 'id'],
 		'order'  => ['created_at' => 'desc'],
 		'defs'   => ['active' => ['status', 1]],
-		'with'   => [
-			'list' => [
-				'author' => [
-					'concept' => 'blog/user',
-					'via'     => ['user_id' => 'id'],
-					'fields'  => ['name', 'avatar'],
-				],
-			],
-			'custom' => [
-				'author' => [
-					'concept' => 'blog/user',
-					'via'     => ['user_id' => 'id'],
-					'fields'  => ['name'],
-				],
-			],
-			'defaults' => [
-				'author' => [
-					'concept' => 'blog/user',
-					'via'     => ['user_id' => 'id'],
-				],
-			],
-			'rename' => [
-				'author' => [
-					'concept' => 'blog/user',
-					'via'     => ['user_id' => 'id'],
-					'fields'  => ['aname' => 'name'],
-				],
-			],
-		],
-	], null);
+	], [
+		'relations' => ['author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
+	]);
 }

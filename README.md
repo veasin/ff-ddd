@@ -35,7 +35,7 @@ composer require veasin/ff-ddd
 
 ```typescript
 // 范围项：在某字段 field 上施加一次筛选
-//   op 缺省 'eq'；顺序固定 [field, value, op?]
+//   op 缺省 '='；顺序固定 [field, value, op?]
 type ScopeItem = [field: string, value: unknown, op?: string];
 
 // 范围定义 = 范围方法返回值：
@@ -43,34 +43,80 @@ type ScopeItem = [field: string, value: unknown, op?: string];
 //   · 闭包      —— 运行时追加范围项
 type Def = ScopeItem | ((c: Concept) => void);
 
-type Op = 'eq' | 'ne' | 'gt' | 'ge' | 'lt' | 'le' | 'like' | 'in' | 'not_in' | 'is_null' | 'not_null';
+// 操作符直接使用 SQL 符号 / 关键字，不做别名映射
+type Op = '=' | '!=' | '<>' | '<' | '<=' | '>' | '>='
+        | '+' | '-' | '*' | '/' | '%'
+        | 'LIKE' | 'IN' | 'NOT IN' | 'IS NULL' | 'IS NOT NULL';
 
 type RelationDef = {
   concept: string;                        // 目标概念（类名或注册概念名）
   via: Record<string, string>;            // map：targetField => currentField
 };
 
-// with 关联项：查询时 JOIN 目标概念，带出主表之外的字段
-type WithJoin = {
-  concept: string;                        // 目标概念（类名或注册概念名）
-  via: Record<string, string>;            // map：targetField => currentField（JOIN ON）
-  fields?: string[] | Record<string, string>; // 带出字段；缺省 = 全部（输出 别名.*）；列表直接输出 别名.字段，key=>value 重命名
-  type?: 'LEFT' | 'INNER' | 'RIGHT';      // join 类型；缺省 'LEFT'
+// 视图项：source.views 的段内项；有 table 即数据形态，否则按语义形态引用 relations
+type ViewItem = SemanticView | DataView;
+
+type SemanticView = {
+  relation?: string;                      // relations 的键；缺省 = 外层 key（同时作为 SQL 别名）
+  fields?: string[] | Record<string, string>; // 目标概念的语义字段
+  type?: 'LEFT' | 'INNER' | 'RIGHT';      // 缺省 'LEFT'
+};
+
+type DataView = {
+  table: string;                          // 目标表
+  on: Record<string, string>;             // 目标列 => 当前列（原始列名）
+  fields?: string[] | Record<string, string>; // 原始列
+  type?: 'LEFT' | 'INNER' | 'RIGHT';      // 缺省 'LEFT'
 };
 ```
+
+### source 配置
+
+`source` 是概念 → 数据的适配层，可写在 colConfig 与 entConfig 中；读取时按项递归合并（ent 优先）。产物直接符合 `ff\sql()` 数组参数格式。
+
+```typescript
+interface SourceConfig {
+  table: string;                                    // 表名；可带别名 'posts p'
+  primary?: string;                                 // 主键列；fields['#'] 优先
+  db?: string;                                      // 连接名；默认 'default'
+  time?: 's' | 'ms';                                // 时间戳单位；默认 's'
+  fields?: Record<string, string>;                  // 语义字段 => 列；'#' 为主键保留键
+  timestamps?: TimestampsConfig;                    // 完整写法
+  '@'?: TimestampsShort;                            // 简写；按项覆盖 timestamps 的对应项
+  views?: Record<string, Record<string, ViewItem>>; // 段名 => (别名/关系名 => 连接项)
+}
+
+type TimestampsConfig = {
+  created?: boolean | string | null;                // true => created_at；写入 BIGINT 时间戳
+  updated?: boolean | string | null;                // true => updated_at
+  deleted?: boolean | string | null;                // true => deleted_at；启用即软删除，0 = 存活
+};
+
+type TimestampsShort = {
+  '+'?: boolean | string | null;                    // created
+  '~'?: boolean | string | null;                    // updated
+  '-'?: boolean | string | null;                    // deleted
+};
+```
+
+- 配置层使用 `table` / `fields`；解析产物使用 `from` / `MAP`。
+- `fields` 方向固定为 **语义字段 ⇒ 列名**；主键键固定为 `#`，不写 `id`。
+- 未列出的字段按恒等映射处理；映射作用于 WHERE / ORDER / JOIN / INSERT / UPDATE。
+- `@['-']` 启用时，读取、更新、删除、join 追加 `deleted = 0`；未启用时 `delete` 抛 `DomainException`。
+- 开放域（`time` / `db` / `type` / `on` / `fields`）原样透传，不做校验或转换；`table` 原样写入产物 `from`。
+- `views` 详见下文「views 查询级联」。
 
 ### 集合配置（colConfig，第二参数）
 
 ```typescript
 interface ColConfig {
   base?:    string | null;                                         // 继承父集合；合并时子优先、子 null 删父对应项
-  source:   { table: string; primary?: string; db?: string };      // 数据源；table 可带别名（'posts p'），primary 默认 'id'，db 默认 'default'
+  source:   SourceConfig;                                          // 数据源；详见「source 配置」
   defs:     Record<string, Def>;                                   // map：method => Def（范围方法定义）
   mutators: Record<string, (v: unknown) => unknown>;              // map：field => 闭包（persist 前作用）
-  uniques:  string[];                                              // 唯一键；默认 ['id']
+  uniques:  string[];                                              // 唯一键；默认 ['id']，仅 findUnique() 校验
   order:    null | string | Record<string, 'asc' | 'desc'>;        // 默认排序
   entity?:  string;                                                // id()/create()/findUnique() fork 目标 entity 类
-  with:     Record<string, Record<string, WithJoin>>;              // map：段名 => (别名 => 关联项)；list/get 为默认段
   // —— 运行时状态（链式构建自动填充，不写死在定义中） ——
   scopes:   ScopeItem[];                                           // 已应用范围项
   update:   Record<string, unknown> | null;                        // 当前概念瞬态更新
@@ -81,8 +127,16 @@ interface ColConfig {
 
 ```php
 ddd::define('corp/user', [
-    'source'    => ['table' => 'corp_users', 'primary' => 'id', 'db' => 'default'],
-    'defs'      => ['active' => ['status', 1], 'newest' => ['created_at', null, 'desc']],
+    'source'    => [
+        'table'   => 'corp_users',
+        'primary' => 'user_id',
+        'db'      => 'default',
+        'fields'  => ['#' => 'user_id', 'nick' => 'nick_name'],
+        '@'       => ['+' => true, '~' => true, '-' => true],
+        'time'    => 'ms',
+        'views'   => ['list' => ['tokens' => ['fields' => ['token']]]],
+    ],
+    'defs'      => ['active' => ['status', 1], 'vip' => ['is_vip', 1]],
     'uniques'   => ['id', 'email'],
     'mutators'  => ['password' => static fn($v) => password_hash($v, PASSWORD_DEFAULT)],
     'order'     => 'created_at',
@@ -96,10 +150,11 @@ ddd::define('corp/user', [
 ```typescript
 interface EntConfig {
   base?:     string | null;                                         // 继承父单体；合并时子优先、子 null 删父对应项
+  source?:   SourceConfig;                                          // 与 col.source 按项递归合并，ent 优先
   relations: Record<string, RelationDef>;                           // map：method => RelationDef（关系定义）
   mutators:  Record<string, (v: unknown) => unknown>;              // 优先读自身，fallback 到 colConfig
-  uniques:   string[];                                              // 唯一键；优先读自身，fallback 到 colConfig
-  with?:     Record<string, Record<string, WithJoin>>;              // 同 colConfig；定义时整数组遮蔽 col，未定义读 col
+  uniques:   string[];                                              // 优先读自身，fallback 到 colConfig
+  order?:    null | string | Record<string, 'asc' | 'desc'>;        // 可选覆盖集合排序
   // —— 运行时状态（链式构建自动填充） ——
   scopes:    ScopeItem[];                                           // 已应用范围项
   create:    Record<string, unknown> | null;                        // 当前概念构造数据；存在即 create 态
@@ -123,13 +178,12 @@ ddd::define('corp/user', null, [
 
 | 字段 | colConfig | entConfig | 说明 |
 |------|-----------|-----------|------|
-| `source` | ✅ | ✅ | 实体构造时 ent→col fallback |
+| `source` | ✅ | ✅ | 按项递归合并，ent 优先 |
 | `defs` | ✅ | ❌ | 集合专属 |
 | `relations` | ❌ | ✅ | 单体专属 |
-| `uniques` | ✅ | ✅ | 实体构造时 ent→col fallback |
+| `uniques` | ✅ | ✅ | 实体构造时 ent→col fallback；仅 `findUnique()` 校验 |
 | `mutators` | ✅ | ✅ | 实体构造时 ent→col fallback |
-| `with` | ✅ | ✅ | 独立存储不合并；读取时整数组 ent→col fallback |
-| `order` | ✅ | ❌ | 仅集合配置持有 |
+| `order` | ✅ | ✅ | 集合默认排序；ent 可覆盖，读取时 ent→col fallback |
 | `base` | ✅ | ✅ | 同类型继承（col→col, ent→ent） |
 
 > **配置分离强制规则**：colConfig 不含 `relations`/`create`；entConfig 不含 `defs`/`entity`。`normalize()` 阶段强制执行（传入即剥离）。
@@ -139,77 +193,90 @@ ddd::define('corp/user', null, [
 实体构造时，最终配置 = entConfig 为基底，以下共享字段若 entConfig 不存在则从 colConfig 回退读取：
 
 ```
-final.source   = entConfig.source   ?? colConfig.source   ?? 默认
+final.source   = mergeSource(colConfig.source, entConfig.source)   // 按项递归合并，ent 优先
 final.uniques  = entConfig.uniques  ?? colConfig.uniques  ?? ['id']
 final.mutators = entConfig.mutators ?? colConfig.mutators ?? []
 ```
 
-共享字段仅 `source`、`uniques`、`mutators` 三项。`order` 不属于共享字段——实体没有默认排序。
-
-`with` 为特例：**独立存储、不做构造期合并**，仅在读取时由 concept 整数组 fallback（`ent.with ?? col.with`）。entity 定义了 `with` 则整数组遮蔽 col（不按段回退）；未定义则读 col 的 `with`。
+共享字段仅 `source`、`uniques`、`mutators` 三项。`order` 不属于共享字段——实体没有默认排序。`source` 内的 `views` 随 `source` 一并按段名、段内别名递归合并。
 
 ### base 继承
 
 `base` 仅同类型继承（colConfig→父 colConfig，entConfig→父 entConfig），不跨类型：
-- 父项某 key 为数组（`defs`/`relations`）则逐项合并，子优先；子值为 `null` 删除父对应项
-- 非数组字段直接覆盖（`with` 属此类——整键替换，不做段级合并）
+- `defs` / `relations` 按项合并，子优先；子值为 `null` 删除父对应项
+- `source` 递归按项合并（`fields` / `timestamps` / `@` / `views` 逐层合并），子优先
+- 其他非数组字段直接覆盖
 - `base` 继承关系在 `normalize()` 阶段解析展开，展开后 `base` 字段被移除
 
 ### 正常化（normalize）拆分
 
 集合和单体各自独立归一化：
 
-- **`normalizeCol`**：`defs`→`[]`，`mutators`→`[]`，`with`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；`uniques`→`['id']`；剥离 `relations`/`create`
-- **`normalizeEnt`**：`relations`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；剥离 `defs`/`entity`/`order`。`with` 不设默认值——未定义则不存，从而保证 concept 读取时能 fallback 到 col
+- **`normalizeCol`**：`defs`→`[]`，`mutators`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；`uniques`→`['id']`；剥离 `relations`/`create`
+- **`normalizeEnt`**：`relations`→`[]`，`scopes`→`[]`，`pending`→`[]`，`refs`→`[]`；剥离 `defs`/`entity`
 
-## with 查询级联
+## views 查询级联
 
-`with` 用于"查询主概念时同时 JOIN 关联概念、带出额外字段"。配置在集合（默认），单体可额外定义（整数组遮蔽集合）。
+`views` 用于"查询主概念时同时 JOIN 关联目标、带出主表之外的字段"，配置在 `source.views` 中。段名由 `db::get()` / `db::list()` 的末参数选择，默认分别为 `get` / `list`。
 
 ```php
 ddd::define('blog/post', [
-    'source' => ['table' => 'posts', 'primary' => 'id'],
-    'with'   => [
-        'list' => [                       // list() 默认读取的段
-            'author' => [                 // 别名 = join 表别名
-                'concept' => 'blog/user',
-                'via'     => ['user_id' => 'id'],  // targetField => currentField（ON 条件）
-                'fields'  => ['name', 'avatar'],   // 带出字段；缺省 = 全部（别名.*）；列表直接输出，key=>value 重命名
+    'source' => [
+        'table'   => 'posts',
+        'primary' => 'id',
+        'views'   => [
+            'list' => [                         // list() 默认读取的段
+                'author' => [                   // 别名 = join 表别名；key 同时是 relations 键
+                    'fields' => ['name', 'avatar'],
+                    'type'   => 'LEFT',
+                ],
+                'stats' => [                    // 有 table => 数据形态
+                    'table'  => 'post_stats',
+                    'on'     => ['post_id' => 'id'], // 目标列 => 当前列（原始列名）
+                    'fields' => ['view_count' => 'views'],
+                ],
             ],
+            'get' => [...],                     // get() 默认读取的段
+            '自定义段' => [...],
         ],
-        'get' => [...],                   // get() 默认读取的段
-        '自定义段' => [...],
     ],
-], null);
+], [
+    'relations' => ['author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
+]);
 ```
 
-**返回形态**：主表不设别名（字段用限定符限定：表带别名用别名、否则用表名），join 表别名 = 配置 key。fields 为字段列表时直接输出 `别名.字段`（不设别名）；fields 为 `输出键 => 字段` 时重命名输出。join 生效时，ON / WHERE / ORDER BY 的字段一律用主表限定符限定（防同名列歧义）：
+**形态判别**：视图项含 `table` 即数据形态；否则为语义形态，按 `relations` 生成目标表与 ON。语义形态的 `on` 忽略，数据形态的 `relation` 忽略——结构域宽松归一，不抛异常。
+
+**返回形态**：主表 `fields = []`（多表输出 `表.*`，单表退化为 `*`）；join 字段放进 `join[]['fields']`。语义形态的 ON 使用符号操作符，目标列带别名、主表列经 `MAP` 映射为裸列名：
 
 ```sql
-SELECT `posts`.*, `author`.`name`, `author`.`avatar`
-FROM `posts` LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `posts`.`id`)
-WHERE `posts`.`status` = 1 ORDER BY `posts`.`created_at` DESC
+SELECT `posts`.*, `author`.`name` `name`, `author`.`avatar` `avatar`, `stats`.`views` `view_count`
+FROM `posts`
+LEFT JOIN `blog_users` `author` ON (`author`.`user_id` = `posts`.`id` AND `author`.`deleted_at` = 0)
+LEFT JOIN `post_stats` `stats` ON (`stats`.`post_id` = `posts`.`id`)
+WHERE `posts`.`status` = 1
 ```
 
-**`db` 静态类签名**（末尾参数 = with 段名）：
+**`db` 静态类签名**（末尾参数 = 视图段名）：
 
-- `db::get(entity $node, array $opt = [], ?string $with = 'get')` —— `null` 禁用、其他字符串读自定义段
-- `db::list(collection $node, array $opt = [], ?string $with = 'list')` —— 同上
+- `db::get(entity $node, array $opt = [], ?string $view = null)` —— 缺省 / `null` 读 `get` 段，其他字符串读自定义段
+- `db::list(collection $node, array $opt = [], ?string $view = null)` —— 缺省 / `null` 读 `list` 段，同上
 - `db::save(collection|entity $node, array $opt = []): int|bool|null`
 - `db::count($node): int`
 - `db::delete(collection|entity $node): bool`
 - `db::exists(entity $node): bool`
 
 规则：
-- `with` 生效时 `options['select']` 被忽略（带出字段由 with 生成）
-- 分页 `list()` 的 count 始终单表单表，不 join
-- `$with === null` 回退普通单表查询
-- join 目标概念无数据源或 via 为空 → `DomainException`（铁律 #4 构建错误致命化）
+- 视图生效时 `options['fields']` 被忽略（带出字段由视图生成）
+- 分页 `list()` 的 count 始终单表，不 join
+- `db::get` / `db::list` 传 `null` 仍读取默认段（`$view ?? 'get'` / `'list'`）；要禁用 join 请传入不存在的段名
+- 语义形态引用的 `relations` 键不存在、目标概念未注册、`via` 为空 → `DomainException`
+- 目标概念启用 `@['-']` 时，ON 追加 `目标别名.<deleted> = 0`；数据形态不感知软删除
 
 ```php
 db::list(ddd::collection('blog/post'), ['page' => 1]);                          // list 段
 db::list(ddd::collection('blog/post'), ['page' => 1], 'custom');               // 自定义段
-db::list(ddd::collection('blog/post'), ['page' => 1], null);                   // 禁用
+db::list(ddd::collection('blog/post'), ['page' => 1], 'none');                 // 段名不存在：不启用 join
 db::get(ddd::collection('blog/post')->id(5));                                   // get 段
 ```
 
@@ -278,7 +345,7 @@ ddd::define('corp/users', [
     'order'    => ['created_at' => 'desc'],
     'uniques'  => ['id', 'email'],
     'mutators' => ['password' => static fn($v) => password_hash($v, PASSWORD_DEFAULT)],
-    'defs'     => ['active' => ['status', 1], 'newest' => ['created_at', null, 'desc']],
+    'defs'     => ['active' => ['status', 1], 'vip' => ['is_vip', 1]],
 ], [
     'relations'=> ['tokens' => ['concept' => 'corp/user/token', 'via' => ['user_id' => 'id']]],
 ]);
@@ -328,10 +395,15 @@ class VipUsers extends \ff\ddd\collection{
 ddd::define('corp/vip2/users', VipUsers::class);
 db::get(ddd::collection('corp/vip2/users')->vip());
 
-// 9. with 查询级联（list 默认段；自定义段名见上文）
+// 9. views 查询级联（list 默认段；自定义段名见上文）
 ddd::define('blog/post', [
-    'source' => ['table' => 'posts', 'primary' => 'id'],
-    'with'   => ['list' => ['author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id'], 'fields' => ['name']]]],
+    'source' => [
+        'table' => 'posts',
+        'primary' => 'id',
+        'views' => ['list' => ['author' => ['fields' => ['name']]]],
+    ],
+], [
+    'relations' => ['author' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
 ]);
 db::list(ddd::collection('blog/post'), ['page' => 1]);  // JOIN 带出 author.name
 ```

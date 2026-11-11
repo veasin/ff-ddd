@@ -18,7 +18,7 @@ class UserCol extends collection{
 		'mutators'  => ['password' => static function($v){ return is_string($v) ? password_hash($v, PASSWORD_DEFAULT) : $v; }],
 		'uniques'   => ['id', 'email'],
 	];
-	public function vip(): static{ $this->concept->collection['scopes'][] = ['is_vip', 1, 'eq']; return $this; }
+	public function vip(): static{ $this->concept->collection['scopes'][] = ['is_vip', 1, '=']; return $this; }
 }
 class UserEnt extends entity{
 	public const array CONCEPT = [
@@ -47,11 +47,10 @@ test('lv1 collection() 返回使用者集合视图类', ddd::collection('corp/us
 $fake->log = [];
 $uid2 = db::save(ddd::collection('corp/user')->create(['email' => 'lv1@b.com', 'password' => 'x']));
 test('lv1 create 正常（假自增返回）', is_int($uid2), true);
-test('lv1 create 查重 SQL', $fake->log[0]['sql'] ?? '', "SELECT COUNT(*) FROM `corp_users` WHERE `email` = 'lv1@b.com'");
-$lv1Ins = $fake->log[1]['sql'] ?? '';
+$lv1Ins = $fake->log[0]['sql'] ?? '';
 test('lv1 create INSERT 携带 email', str_contains($lv1Ins, "'lv1@b.com'"), true);
 test('lv1 create INSERT password 已 hash', str_contains($lv1Ins, '$2y$'), true);
-test('lv1 create params', $fake->log[1]['params'] ?? null, []);
+test('lv1 create params', $fake->log[0]['params'] ?? null, []);
 $fake->log = [];
 db::save(ddd::collection('corp/user')->create(['email' => 'lv1vip@b.com', 'password' => 'x', 'is_vip' => 1]));
 $fake->log = [];
@@ -86,10 +85,8 @@ test('base 追加 defs（active 来自子）', ($inh[0]['defs']['active'] ?? nul
 test('base 缩减生效（newest 已删）', !isset($inh[0]['defs']['newest']), true);
 $fake->log = [];
 db::save(ddd::collection('vip/user')->create(['email' => 'inh@b.com', 'password' => 'x', 'is_vip' => 1]));
-test('base 唯一键查重 SQL', $fake->log[0]['sql'] ?? '', "SELECT COUNT(*) FROM `corp_users` WHERE `email` = 'inh@b.com'");
-test('base 唯一键查重 params', $fake->log[0]['params'] ?? null, []);
-test('base INSERT SQL', $fake->log[1]['sql'] ?? '', "INSERT INTO `corp_users` (`email`, `password`, `is_vip`) VALUES ('inh@b.com', 'x', 1)");
-test('base INSERT params', $fake->log[1]['params'] ?? null, []);
+test('base INSERT SQL', $fake->log[0]['sql'] ?? '', "INSERT INTO `corp_users` (`email`, `password`, `is_vip`) VALUES ('inh@b.com', 'x', 1)");
+test('base INSERT params', $fake->log[0]['params'] ?? null, []);
 
 ddd::reset();
 ddd::define('corp/user/token', ['source' => ['table' => 'corp_user_tokens', 'primary' => 'id']], []);
@@ -99,58 +96,51 @@ $inh2 = ddd::registry('vip/user');
 test('base→类名：继承 source', ($inh2[0]['source']['table'] ?? null), 'corp_users');
 test('base→类名：子 defs 追加', ($inh2[0]['defs']['active'] ?? null), ['is_vip', 1]);
 
-// with 配置：col normalize 默认 [] / base 整键替换 / ent 整数组 fallback（entity 定义时整数组遮蔽 col）
+// source.views 配置：base 继承按段名、段内别名逐项合并
 ddd::reset();
 ddd::define('blog/user', ['source' => ['table' => 'blog_users', 'primary' => 'id']], null);
 ddd::define('base/blog/post', [
-	'source' => ['table' => 'posts', 'primary' => 'id'],
-	'with'   => [
-		'list' => ['a' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
-	],
+	'source' => ['table' => 'posts', 'primary' => 'id', 'views' => [
+		'list' => ['a' => ['table' => 'ta', 'on' => ['id' => 'id']]],
+	]],
 ], null);
 ddd::define('blog/post', [
-	'base'  => 'base/blog/post',
-	'with'  => [
-		'list' => ['b' => ['concept' => 'blog/user', 'via' => ['post_id' => 'id']]],
-		'get'  => ['c' => ['concept' => 'blog/user', 'via' => ['user_id' => 'id']]],
-	],
+	'base'   => 'base/blog/post',
+	'source' => ['views' => [
+		'list' => ['b' => ['table' => 'tb', 'on' => ['id' => 'id']]],
+		'get'  => ['c' => ['table' => 'tc', 'on' => ['id' => 'id']]],
+	]],
 ], []);
-$w = ddd::registry('blog/post')[0]['with'] ?? null;
-test('normalize col with 默认存在', is_array($w), true);
-test('base 继承 with：整键替换（父 list.a 不再存在）', !isset($w['list']['a']), true);
-test('base 继承 with：子 list.b 保留', isset($w['list']['b']), true);
-test('base 继承 with：子 get.c 保留', isset($w['get']['c']), true);
+$v = ddd::registry('blog/post')[0]['source']['views'] ?? null;
+test('base 继承 views：list.a 保留', isset($v['list']['a']), true);
+test('base 继承 views：list.b 追加', isset($v['list']['b']), true);
+test('base 继承 views：get.c 追加', isset($v['get']['c']), true);
 
-// ent 整数组 fallback：entity 未定义 with 时读取 col 的 with
+// ent 未定义 source 时，concept::source() 合并 col 的 source
 ddd::reset();
 ddd::define('fb/user', ['source' => ['table' => 'fb_users', 'primary' => 'id']], null);
 ddd::define('fb/post', [
 	'source' => ['table' => 'fb_posts', 'primary' => 'id'],
-	'with'   => [
-		'list' => ['a' => ['concept' => 'fb/user', 'via' => ['user_id' => 'id'], 'fields' => ['name']]],
-		'get'  => ['b' => ['concept' => 'fb/user', 'via' => ['user_id' => 'id']]],
-	],
 ], []);
-$entC = conceptOf(ddd::collection('fb/post')->id(1));
-test('ent with fallback：整数组继承 col', ($entC['with']['list']['a']['fields'] ?? null), ['name']);
-test('ent with fallback：get 段继承 col', isset($entC['with']['get']['b']), true);
+$src = conceptOf(ddd::collection('fb/post')->id(1))->source();
+test('ent fallback：from 来自 col', $src['from'], 'fb_posts');
+test('ent fallback：MAP 主键来自 col', $src['MAP']['#'], 'id');
 
-// entity 自定 with：整数组遮蔽 col，不按段回退
+// entity 自定 source 按项合并：col 的 views.list.a + ent 的 views.get.c
 ddd::reset();
 ddd::define('sh/user', ['source' => ['table' => 'sh_users', 'primary' => 'id']], null);
 ddd::define('sh/post', [
-	'source' => ['table' => 'sh_posts', 'primary' => 'id'],
-	'with'   => [
-		'list' => ['a' => ['concept' => 'sh/user', 'via' => ['user_id' => 'id']]],
-		'get'  => ['b' => ['concept' => 'sh/user', 'via' => ['user_id' => 'id']]],
-	],
+	'source' => ['table' => 'sh_posts', 'primary' => 'id', 'views' => [
+		'list' => ['a' => ['table' => 'ta', 'on' => ['id' => 'id']]],
+	]],
 ], [
-	'with' => [
-		'get' => ['c' => ['concept' => 'sh/user', 'via' => ['user_id' => 'id']]],
-	],
+	'source' => ['views' => ['get' => ['c' => ['table' => 'tc', 'on' => ['id' => 'id']]]]],
 ]);
-$entC2 = conceptOf(ddd::entity('sh/post'));
-test('ent 自定 with：col 的 list 段被遮蔽', !isset($entC2['with']['list']), true);
-test('ent 自定 with：get 段取 entity', isset($entC2['with']['get']['c']), true);
+$ec = conceptOf(ddd::entity('sh/post'));
+$es = $ec->source();
+test('ent 自定 source：from 来自 col', $es['from'], 'sh_posts');
+test('ent 自定 source：list.a 仍可解析', $ec->source('list')['join'][0]['table']['a'] ?? null, 'ta');
+test('ent 自定 source：get.c 来自 ent', $ec->source('get')['join'][0]['table']['c'] ?? null, 'tc');
+test('数据 view on 原样透传', $ec->source('list')['join'][0]['on'] ?? null, ['id' => 'id']);
 
 test() |> \ff\cli\report(...);

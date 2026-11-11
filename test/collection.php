@@ -22,11 +22,11 @@ test('集合视图类型', $col instanceof collection, true);
 test('集合视图 name = 概念名', conceptOf($col)->name, 'corp/user');
 
 $col2 = $col->active();
-test('范围方法 active 写入 scopes', conceptOf($col2)->collection['scopes'], [['status', 1, 'eq']]);
+test('范围方法 active 写入 scopes', conceptOf($col2)->collection['scopes'], [['status', 1, '=']]);
 
 $e = ddd::collection('corp/user')->id(5);
 test('id() 返回 entity 视图', $e instanceof entity, true);
-test('id() 范围按 id 收窄', conceptOf($e)->entity['scopes'], [['id', 5, 'eq']]);
+test('id() 范围按 id 收窄', conceptOf($e)->entity['scopes'], [['id', 5, '=']]);
 
 $ec = ddd::collection('corp/user')->create(['email' => 'a@b.com', 'password' => 'x']);
 test('create() 返回 entity 视图', $ec instanceof entity, true);
@@ -35,7 +35,7 @@ test('create() 不进 pending', conceptOf($ec)->entity['pending'], []);
 
 $fu = ddd::collection('corp/user')->findUnique(['email' => 'a@b.com']);
 test('findUnique 收窄为 entity', $fu instanceof entity, true);
-test('findUnique 范围命中 email=eq', conceptOf($fu)->entity['scopes'], [['email', 'a@b.com', 'eq']]);
+test('findUnique 范围命中 email=', conceptOf($fu)->entity['scopes'], [['email', 'a@b.com', '=']]);
 
 $base = ddd::collection('corp/user');
 $base = $base->active();

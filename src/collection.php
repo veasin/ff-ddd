@@ -36,11 +36,8 @@ class collection{
 	public function __clone(){
 		$this->concept = clone $this->concept;
 	}
-	protected function scopeRemove(string $field, ?string $op = null): void{
-		$this->concept->collection['scopes'] = array_values(array_filter($this->concept->collection['scopes'], $op === null ? fn($s) => $s[0] !== $field : fn($s) => !($s[0] === $field && $s[1] === $op)));
-	}
 	public function id(mixed $val): entity{
-		return $this->makeEntity(['scopes' => [...$this->concept->collection['scopes'], ['id', $val, 'eq']]]);
+		return $this->makeEntity(['scopes' => [...$this->concept->collection['scopes'], ['id', $val, '=']]]);
 	}
 	public function create(array $data): entity{
 		$set = ['scopes' => $this->concept->collection['scopes'], 'create' => $data];
@@ -62,7 +59,7 @@ class collection{
 		$uniques = $this->concept->collection['uniques'] ?? [];
 		foreach($conds as $f => $v){
 			if(!in_array($f, $uniques, true)) throw new \InvalidArgumentException("ddd: 字段 '$f' 不在 uniques 中，无法用于 findUnique");
-			$set['scopes'][] = [$f, $v, 'eq'];
+			$set['scopes'][] = [$f, $v, '='];
 		}
 		return $this->makeEntity($set);
 	}
@@ -86,7 +83,7 @@ class collection{
 			return $clone;
 		}
 		[$field, $value] = $def;
-		$op = count($def) >= 3 ? $def[2] : 'eq';
+		$op = count($def) >= 3 ? $def[2] : '=';
 		$clone = clone $this;
 		if(in_array($op, ['asc', 'desc'], true) && $value === null){
 			$clone->concept->collection['order'] = $field;

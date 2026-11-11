@@ -14,7 +14,7 @@ registerConcepts();
 $b = ddd::collection('corp')->id(5)->users;
 test('关系导航返回集合视图', $b instanceof collection, true);
 test('关系导航后概念名变为 corp/user', conceptOf($b)->name, 'corp/user');
-test('范围按 via 反转转换: corp_id=5', conceptOf($b)->collection['scopes'], [['corp_id', 5, 'eq']]);
+test('范围按 via 反转转换: corp_id=5', conceptOf($b)->collection['scopes'], [['corp_id', 5, '=']]);
 
 $tok = ddd::collection('corp/user')->id(1)->tokens;
 test('单体关系返回集合视图', $tok instanceof collection, true);

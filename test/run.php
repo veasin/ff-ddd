@@ -10,6 +10,7 @@ $files = [
 	'collection.php',
 	'entity.php',
 	'ddd.php',
+	'db.php',
 	'exceptions.php',
 ];
 

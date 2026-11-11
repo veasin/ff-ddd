@@ -19,7 +19,7 @@ final class db{
 	 *                                - true：update 成功
 	 *                                - false：update 条件为空或执行失败
 	 *                                - null：无 create/update 态，或概念未定义 source
-	 * @throws \DomainException 概念未定义 source、$ref 依赖缺失、唯一字段冲突时抛出
+	 * @throws \DomainException $ref 依赖缺失时抛出
 	 */
 	public static function save(collection|entity $node, array $opt = []): int|bool|null{
 		$refIds = [];
@@ -33,7 +33,7 @@ final class db{
 			$data = $create;
 			if($update = ($sub['update'] ?? null)) $data = [...$data, ...$update];
 			foreach(($sub['scopes'] ?? ($node->concept['scopes'] ?? [])) as $s){
-				if(isset($s[2]) && $s[2] === 'eq' && !array_key_exists($s[0], $data)) $data[$s[0]] = $s[1];
+				if(isset($s[2]) && $s[2] === '=' && !array_key_exists($s[0], $data)) $data[$s[0]] = $s[1];
 			}
 			foreach(($node->concept->viaFill ?? []) as $targetField => $ref){
 				if(!array_key_exists($targetField, $data)){
@@ -45,33 +45,45 @@ final class db{
 		}
 		if($update = ($sub['update'] ?? null)){
 			if(!$update) return false;
-			$where = self::buildWhere($node->concept);
+			$src = $node->concept->source();
+			$where = self::buildWhere($node->concept, $src['MAP']);
 			if(!$where) return false;
-			$source = $node->concept['source'];
-			return db(['UPDATE', 'from' => $source['table'], 'set' => $update, 'where' => $where], 'ok', $source['db'] ?? 'default') === true;
+			if($src['@']['-'] !== false) $where[] = ['=', $src['@']['-'], 0];
+			$set = [];
+			foreach($update as $k => $v){
+				$k = (string)$k;
+				$set[$src['MAP'][$k === 'id' ? '#' : $k] ?? $k] = is_string($v) ? "'{$v}'" : $v;
+			}
+			if($src['@']['~'] !== false && !array_key_exists($src['@']['~'], $set)) $set[$src['@']['~']] = $src['TIME'] === 'ms' ? (int)floor(microtime(true) * 1000) : time();
+			return db(['UPDATE', 'from' => $src['from'], 'set' => $set, 'where' => $where], 'ok', $src['DB']) === true;
 		}
 		return null;
 	}
 	/**
 	 * 读取单条 entity 记录。
-	 * 按 concept['scopes'] 构造 WHERE，可选应用 with 关联与排序，返回首行。
+	 * 按 concept['scopes'] 构造 WHERE，可选应用 source.views 关联与排序，返回首行。
 	 * @param entity      $node 目标单体节点
 	 * @param array       $opt  查询选项：
-	 *                          - select: array  自定义字段列表，仅在未启用 with 时生效
+	 *                          - fields: array  自定义字段列表，仅在未启用视图时生效
 	 *                          - sort:   string|array  排序字段或 [field => dir] 映射
 	 *                          - desc:   string  排序方向，默认 'DESC'
-	 * @param string|null $with 关联名，对应 concept['with'] 的键；默认 'get'
+	 * @param string|null $view 视图段名，对应 source.views 的键；默认 'get'
 	 * @return array|null 关联数组形式的单行；无记录返回 null
-	 * @throws \DomainException 概念未定义 source、with 配置不完整时抛出
+	 * @throws \DomainException 视图引用的 relations 键、目标概念或 via 缺失时抛出
 	 */
-	public static function get(entity $node, array $opt = [], ?string $with = null): ?array{
-		$source = $node->concept['source'];
-		$query = ['SELECT', 'from' => $source['table']];
-		$qualify = self::applyWith($node->concept, $query, $with ?? 'get');
-		if(!$qualify && isset($opt['select'])) $query['fields'] = $opt['select'];
-		if($where = self::buildWhere($node->concept, $qualify)) $query['where'] = $where;
-		if(array_key_exists('sort', $opt)) self::applyOrder($node->concept, $query, $qualify, $opt);
-		$row = db($query, 'row', $source['db'] ?? 'default');
+	public static function get(entity $node, array $opt = [], ?string $view = null): ?array{
+		$src = $node->concept->source($view ?? 'get');
+		$query = ['SELECT', 'from' => $src['from']];
+		if($src['fields'] !== null){
+			$query['fields'] = $src['fields'];
+			if($src['join']) $query['join'] = $src['join'];
+		}
+		elseif(isset($opt['fields'])) $query['fields'] = self::selectFields($opt['fields'], $src['MAP']);
+		$where = self::buildWhere($node->concept, $src['MAP']);
+		if($src['@']['-'] !== false) $where[] = ['=', $src['@']['-'], 0];
+		if($where) $query['where'] = $where;
+		if(array_key_exists('sort', $opt)) self::applyOrder($node->concept, $query, $opt, $src['MAP']);
+		$row = db($query, 'row', $src['DB']);
 		return is_array($row) ? $row : null;
 	}
 	/**
@@ -80,62 +92,66 @@ final class db{
 	 * 否则先执行 COUNT 查询得到总数，为 0 时直接返回空列表，否则按 page/max 取当前页。
 	 * @param collection  $node 目标集合节点
 	 * @param array       $opt  查询选项：
-	 *                          - select: array  自定义字段列表，仅在未启用 with 时生效
+	 *                          - fields: array  自定义字段列表，仅在未启用视图时生效
 	 *                          - sort:   string|array  排序字段或 [field => dir] 映射
 	 *                          - desc:   string  排序方向，默认 'DESC'
 	 *                          - page:   int|false  页码（从 1 开始）；false 表示不分页
 	 *                          - max:    int  每页条数，默认 20
-	 * @param string|null $with 关联名，对应 concept['with'] 的键；默认 'list'
+	 * @param string|null $view 视图段名，对应 source.views 的键；默认 'list'
 	 * @return array{count:int, list:array}
 	 *   - count：符合 scopes 的总记录数（page === false 时为实际返回条数）
-	 *                          - list： 当前页的记录数组，每项为关联数组
-	 * @throws \DomainException 概念未定义 source、with 配置不完整时抛出
+	 *   - list： 当前页的记录数组，每项为关联数组
+	 * @throws \DomainException 视图引用的 relations 键、目标概念或 via 缺失时抛出
 	 */
-	public static function list(collection $node, array $opt = [], ?string $with = null): array{
-		$source = $node->concept['source'];
-		$query = ['SELECT', 'from' => $source['table']];
-		$qualify = self::applyWith($node->concept, $query, $with ?? 'list');
-		if(!$qualify && isset($opt['select'])) $query['fields'] = $opt['select'];
-		$where = self::buildWhere($node->concept, $qualify);
+	public static function list(collection $node, array $opt = [], ?string $view = null): array{
+		$src = $node->concept->source($view ?? 'list');
+		$query = ['SELECT', 'from' => $src['from']];
+		if($src['fields'] !== null){
+			$query['fields'] = $src['fields'];
+			if($src['join']) $query['join'] = $src['join'];
+		}
+		elseif(isset($opt['fields'])) $query['fields'] = self::selectFields($opt['fields'], $src['MAP']);
+		$where = self::buildWhere($node->concept, $src['MAP']);
+		if($src['@']['-'] !== false) $where[] = ['=', $src['@']['-'], 0];
 		if($where) $query['where'] = $where;
-		self::applyOrder($node->concept, $query, $qualify, $opt);
-		$dbn = $source['db'] ?? 'default';
+		self::applyOrder($node->concept, $query, $opt, $src['MAP']);
 		$page = $opt['page'] ?? 1;
 		$max = $opt['max'] ?? 20;
 		if($page === false){
-			$list = db($query, 'list', $dbn);
+			$list = db($query, 'list', $src['DB']);
 			return ['count' => \count($list ?? []), 'list' => $list ?? []];
 		}
 		$count = self::count($node);
 		if($count === 0) return ['count' => 0, 'list' => []];
 		$query['limit'] = $max;
 		$query['offset'] = ($page - 1) * $max;
-		$list = db($query, 'list', $dbn);
+		$list = db($query, 'list', $src['DB']);
 		return ['count' => $count, 'list' => is_array($list) ? $list : []];
 	}
 	/**
 	 * 统计 collection 符合 scopes 的记录总数。
 	 * @param collection $node 目标集合节点
 	 * @return int 记录总数；查询失败或结果非数值时返回 0
-	 * @throws \DomainException 概念未定义 source 时抛出
 	 */
 	public static function count(collection $node): int{
-		$source = $node->concept['source'];
-		$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $source['table']];
-		if($where = self::buildWhere($node->concept)) $query['where'] = $where;
-		$n = db($query, 'value', $source['db'] ?? 'default');
+		$src = $node->concept->source();
+		$query = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $src['from']];
+		$where = self::buildWhere($node->concept, $src['MAP']);
+		if($src['@']['-'] !== false) $where[] = ['=', $src['@']['-'], 0];
+		if($where) $query['where'] = $where;
+		$n = db($query, 'value', $src['DB']);
 		return is_numeric($n) ? (int)$n : 0;
 	}
 	/**
-	 * 删除 collection 或 entity 对应的记录。
+	 * 软删除 collection 或 entity 对应的记录。
 	 * 若节点处于未落库状态（存在 create 态或 pending/pendingRef/viaFill），
-	 * 仅清理内存中的待写入状态并返回 true，不执行 DELETE；
-	 * 否则按 scopes 构造 WHERE 执行 DELETE。
+	 * 仅清理内存中的待写入状态并返回 true，不执行 SQL；
+	 * 否则按 scopes 构造 WHERE，更新 deleted 时间戳。
 	 * @param collection|entity $node 目标节点
 	 * @return bool
-	 *                                - true：DELETE 成功，或已清理未落库状态
+	 *                                - true：软删除成功，或已清理未落库状态
 	 *                                - false：WHERE 为空（拒绝全表删除）或执行失败
-	 * @throws \DomainException 概念未定义 source 时抛出
+	 * @throws \DomainException 未启用 @['-'] 时抛出
 	 */
 	public static function delete(collection|entity $node): bool{
 		$sub = ($node instanceof collection ? $node->concept->collection : $node->concept->entity) ?? [];
@@ -148,21 +164,28 @@ final class db{
 			$node->concept->viaFill = null;
 			return true;
 		}
-		$source = $node->concept['source'];
-		if(!$where = self::buildWhere($node->concept)) return false;
-		return db(['DELETE', 'from' => $source['table'], 'where' => $where], 'ok', $source['db'] ?? 'default') === true;
+		$src = $node->concept->source();
+		if($src['@']['-'] === false) throw new \DomainException("ddd: 概念 '{$node->concept->name}' 未启用软删除");
+		$where = self::buildWhere($node->concept, $src['MAP']);
+		if(!$where) return false;
+		if($src['@']['-'] !== false) $where[] = ['=', $src['@']['-'], 0];
+		$now = $src['TIME'] === 'ms' ? (int)floor(microtime(true) * 1000) : time();
+		$set = [$src['@']['-'] => $now];
+		if($src['@']['~'] !== false) $set[$src['@']['~']] = $now;
+		return db(['UPDATE', 'from' => $src['from'], 'set' => $set, 'where' => $where], 'ok', $src['DB']) === true;
 	}
 	/**
 	 * 判断 entity 对应记录是否存在。
 	 * 按 scopes 构造 WHERE 执行 COUNT 查询，条数 > 0 即存在；WHERE 为空时直接返回 false。
 	 * @param entity $node 目标单体节点
 	 * @return bool 存在返回 true；无 scopes 或查询失败返回 false
-	 * @throws \DomainException 概念未定义 source 时抛出
 	 */
 	public static function exists(entity $node): bool{
-		$source = $node->concept['source'];
-		if(!$where = self::buildWhere($node->concept)) return false;
-		$n = db(['SELECT', 'fields' => [['COUNT', '*']], 'from' => $source['table'], 'where' => $where], 'value', $source['db'] ?? 'default');
+		$src = $node->concept->source();
+		$where = self::buildWhere($node->concept, $src['MAP']);
+		if(!$where) return false;
+		if($src['@']['-'] !== false) $where[] = ['=', $src['@']['-'], 0];
+		$n = db(['SELECT', 'fields' => [['COUNT', '*']], 'from' => $src['from'], 'where' => $where], 'value', $src['DB']);
 		return is_numeric($n) && (int)$n > 0;
 	}
 	private static function resolveRefs(array $data, concept $c, array &$refIds): array{
@@ -178,57 +201,54 @@ final class db{
 	}
 	private static function insertWithRules(string $concept, array $data): ?int{
 		$reg = ddd::registry($concept);
-		$cfg = $reg ? (is_string($reg[0]) ? ($reg[0]::CONCEPT ?? []) : ($reg[0] ?? [])) : [];
-		if(!isset($cfg['source'])) return null;
+		if($reg === null) return null;
+		$cfg = $reg[0] ?? null;
+		if(is_string($cfg)) $cfg = $cfg::CONCEPT ?? [];
+		if(!is_array($cfg)) return null;
 		foreach(($cfg['mutators'] ?? []) as $field => $fn){
 			if(array_key_exists($field, $data) && $fn instanceof \Closure) $data[$field] = $fn($data[$field]);
 		}
-		$primary = $cfg['source']['primary'] ?? 'id';
-		foreach(($cfg['uniques'] ?? ['id']) as $field){
-			if($field === $primary || !array_key_exists($field, $data)) continue;
-			$q = ['SELECT', 'fields' => [['COUNT', '*']], 'from' => $cfg['source']['table'], 'where' => [$field => $data[$field]]];
-			$n = db($q, 'value', $cfg['source']['db'] ?? 'default');
-			if(is_numeric($n) && (int)$n > 0) throw new \DomainException("ddd: 字段 '$field' 值重复（概念 '$concept'）");
+		$src = (new concept($concept, $cfg, null))->source();
+		$out = [];
+		foreach($data as $k => $v){
+			$k = (string)$k;
+			$out[$src['MAP'][$k === 'id' ? '#' : $k] ?? $k] = is_string($v) ? "'{$v}'" : $v;
 		}
-		$id = db(['INSERT', 'table' => $cfg['source']['table'], 'value' => $data], 'id', $cfg['source']['db'] ?? 'default');
+		$data = $out;
+		$now = $src['TIME'] === 'ms' ? (int)floor(microtime(true) * 1000) : time();
+		foreach(['+', '~'] as $k){
+			if($src['@'][$k] === false) continue;
+			if(!array_key_exists($src['@'][$k], $data)) $data[$src['@'][$k]] = $now;
+		}
+		$id = db(['INSERT', 'from' => $src['from'], 'value' => $data], 'id', $src['DB']);
 		return is_numeric($id) ? (int)$id : null;
 	}
-	private static function buildWhere(concept $c, string $qualify = ''): array{
+	private static function buildWhere(concept $c, array $map = []): array{
 		$conditions = [];
 		foreach(($c['scopes'] ?? []) as $s){
-			if(!isset($s[0]) || !isset($s[1]) || !isset($s[2])) continue;
+			if(!isset($s[0]) || !array_key_exists(1, $s) || !isset($s[2])) continue;
 			[$field, $value, $op] = $s;
-			$rf = $qualify . ($field === 'id' ? ($c['source']['primary'] ?? 'id') : $field);
-			$conditions[] = in_array($op, ['in', 'not_in'], true) ? [$op, $rf, ...(array)$value] : [$op, $rf, $value];
+			$f = (string)$field;
+			$rf = $map[$f === 'id' ? '#' : $f] ?? $f;
+			$conditions[] = match (strtoupper((string)$op)) {
+				'IN', 'NOT IN' => [$op, $rf, ...array_map(fn($v) => is_string($v) ? "'{$v}'" : $v, (array)$value)],
+				'IS NULL', 'IS NOT NULL' => [$op, $rf],
+				default => [$op, $rf, is_string($value) ? "'{$value}'" : $value],
+			};
 		}
 		return $conditions;
 	}
-	private static function applyWith(concept $c, array &$query, ?string $name): string{
-		if($name === null) return '';
-		$joins = ($c['with'] ?? [])[$name] ?? [];
-		if(!$joins) return '';
-		$source = $c['source'];
-		$q = preg_match('/^(.+?)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)$/', $source['table'], $m) ? $m[2] : $source['table'];
-		$query['fields'] = ["{$q}.*"];
-		$query['join'] = [];
-		foreach($joins as $alias => $jd){
-			if($jd === null) continue;
-			$reg = ddd::registry($jd['concept'] ?? '');
-			$tCfg = $reg ? (is_string($reg[0]) ? ($reg[0]::CONCEPT ?? []) : ($reg[0] ?? [])) : [];
-			$tTable = $tCfg['source']['table'] ?? null;
-			if($tTable === null) throw new \DomainException("ddd: with '{$alias}' 关联概念未定义数据源");
-			$via = $jd['via'] ?? [];
-			if(!$via) throw new \DomainException("ddd: with '{$alias}' 缺少 via 配置");
-			$on = [];
-			foreach($via as $tf => $cf) $on["{$alias}.{$tf}"] = "{$q}.{$cf}";
-			$query['join'][] = ['table' => [$alias => $tTable], 'on' => $on, 'type' => $jd['type'] ?? 'LEFT'];
-			$fields = $jd['fields'] ?? null;
-			if($fields === null) $query['fields'][] = "{$alias}.*";
-			else foreach($fields as $k => $f) $query['fields'][is_string($k) ? $k : \count($query['fields'])] = "{$alias}.{$f}";
+	private static function selectFields(array $fields, array $map): array{
+		$out = [];
+		foreach($fields as $k => $f){
+			$f = (string)$f;
+			$col = $map[$f === 'id' ? '#' : $f] ?? $f;
+			$key = is_string($k) ? $k : (($f === 'id' || $f === '#') ? 'id' : $f);
+			$out[$key] = $col;
 		}
-		return "{$q}.";
+		return $out;
 	}
-	private static function applyOrder(concept $c, array &$query, string $qualify, ?array $options = []): void{
+	private static function applyOrder(concept $c, array &$query, ?array $options = [], array $map = []): void{
 		$order = $options['sort'] ?? ($c['order'] ?? null);
 		if(!$order) return;
 		$desc = $options['desc'] ?? 'DESC';
@@ -236,8 +256,7 @@ final class db{
 		$query['order'] = [];
 		foreach($order as $field => $dir){
 			$field = (string)$field;
-			$rf = $qualify . ($field === 'id' ? ($c['source']['primary'] ?? 'id') : $field);
-			$query['order'][$rf] = is_int($dir) ? $dir : (string)$dir;
+			$query['order'][$map[$field === 'id' ? '#' : $field] ?? $field] = is_int($dir) ? $dir : (string)$dir;
 		}
 	}
 }

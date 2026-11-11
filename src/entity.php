@@ -10,12 +10,13 @@ class entity{
 			[$colCfg, $entCfg] = ddd::registry($name);
 			if(is_string($entCfg)){
 				$cfg = $set ?? throw new \DomainException("ddd: 概念 '$name' 单体配置为类，缺少 $set");
-				$this->concept = new concept($name, null, ddd::normalize($name, $cfg, 'ent'));
+				$colArr = is_string($colCfg) ? ($colCfg::CONCEPT ?? []) : $colCfg;
+				$this->concept = new concept($name, $colArr, ddd::normalize($name, $cfg, 'ent'));
 				return;
 			}
 			$colArr = is_string($colCfg) ? ($colCfg::CONCEPT ?? []) : $colCfg;
 			$cfg = $entCfg;
-			foreach(['source', 'uniques', 'mutators'] as $f){
+			foreach(['uniques', 'mutators'] as $f){
 				if(!isset($cfg[$f]) && isset($colArr[$f])) $cfg[$f] = $colArr[$f];
 			}
 			unset($cfg['defs'], $cfg['entity']);

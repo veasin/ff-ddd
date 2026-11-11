@@ -49,28 +49,9 @@ $throws('关系依赖缺失抛 DomainException',
 	fn() => ddd::define('dep/dst', ['source' => ['table' => 'd']]) ?? ddd::define('dep/src', ['source' => ['table' => 's']], ['relations' => ['dst' => ['concept' => 'dep/dst', 'via' => ['secret' => 'missing']]]]) ?? ddd::collection('dep/src')->id(1)->dst,
 	DomainException::class, "缺失（非 create 态无法回填）");
 
-test('字段值重复抛 DomainException',
-	function(){
-		$real = new class(new fake_pdo()) extends fake_pdo{
-			public function prepare(string $query, array $options = []): \PDOStatement|false{
-				if(str_contains($query, 'SELECT COUNT')){
-					return new class($query, $this->log) extends fake_stmt{
-						public function fetch($mode = null, $cursorOrientation = \PDO::FETCH_ORI_NEXT, $cursorOffset = 0){ return [1]; }
-					};
-				}
-				return parent::prepare($query, $options);
-			}
-		};
-		\ff\container('#resource/pdo:', fn() => $real);
-		pdo(null);
-		try{
-			return db::save(ddd::collection('corp/user')->create(['email' => 'dupe@x.com', 'password' => 'x']));
-		}finally{
-			\ff\container('#resource/pdo:', fn() => new fake_pdo());
-			pdo(null);
-		}
-	},
-	function($e){ return $e instanceof DomainException && str_contains($e->getMessage(), "值重复（概念 'corp/user'）"); });
+$throws('delete 未启用软删除抛 DomainException',
+	fn() => db::delete(ddd::collection('corp/user')->id(1)),
+	DomainException::class, '未启用软删除');
 
 test('未定义范围中断不返回节点',
 	fn() => ddd::collection('corp/user')->nopeScope(),

@@ -23,15 +23,9 @@ $cc = conceptOf($c);
 test('concept 构造展开 source', $cc->collection['source']['table'], 'corp_users');
 test('concept 构造展开 defs', $cc->collection['defs']['active'] ?? null, ['status', 1]);
 
-$cc->collection['scopes'][] = ['id', 5, 'eq'];
+$cc->collection['scopes'][] = ['id', 5, '='];
 test('直接追加 scopes 数', count($cc->collection['scopes']), 1);
-test('直接追加 scopes 形状', $cc->collection['scopes'][0], ['id', 5, 'eq']);
-
-$ref = new \ReflectionClass($c);
-$scopeRemove = $ref->getMethod('scopeRemove');
-$scopeRemove->setAccessible(true);
-$scopeRemove->invoke($c, 'id');
-test('scopeRemove 清空同名范围', count($cc->collection['scopes']), 0);
+test('直接追加 scopes 形状', $cc->collection['scopes'][0], ['id', 5, '=']);
 
 $c2 = $c->update(['nick' => 'x'])->update(['age' => 30]);
 test('update 多次合并', $c2->concept->collection['update'], ['nick' => 'x', 'age' => 30]);
@@ -43,11 +37,11 @@ test('create() 不修改原集合', $cc->collection['create'] ?? null, null);
 
 $orig = ddd::collection('corp/user');
 $oc = conceptOf($orig);
-$oc->collection['scopes'] = [['status', 1, 'eq']];
+$oc->collection['scopes'] = [['status', 1, '=']];
 $oc->collection['create'] = ['email' => 'c@b.com'];
-$clone = new collection(null, ['scopes' => [['status', 1, 'eq']], 'create' => ['email' => 'c@b.com']]);
+$clone = new collection(null, ['scopes' => [['status', 1, '=']], 'create' => ['email' => 'c@b.com']]);
 $cloneC = conceptOf($clone);
-$cloneC->collection['scopes'][] = ['status', 0, 'eq'];
+$cloneC->collection['scopes'][] = ['status', 0, '='];
 test('clone 隔离：原对象 create 态不受克隆修改影响', $oc->collection['create'], ['email' => 'c@b.com']);
 test('clone 隔离：克隆拥有独立范围', count($cloneC->collection['scopes']), 2);
 
@@ -66,5 +60,31 @@ $rtArr = array_merge(conceptOf($rt1)->collection ?? [], conceptOf($rt1)->entity 
 ddd::define('test/roundtrip', $rtArr['source'] ?? [], array_filter($rtArr, fn($k) => $k !== 'source', ARRAY_FILTER_USE_KEY));
 $rt2 = ddd::entity('test/roundtrip', $rtArr);
 test('round-trip 重建 create 态保留', conceptOf($rt2)->entity['create'], ['email' => 'rt@b.com', 'password' => 'x']);
+
+// source 产物：from / time 原样透传，不再产出 table / qualify
+ddd::define('src/raw', [
+	'source' => ['table' => 'raw_posts p', 'time' => 'us', 'primary' => 'pid'],
+]);
+$rs = conceptOf(ddd::collection('src/raw'))->source();
+test('source from 原样透传', $rs['from'], 'raw_posts p');
+test('source TIME 原样透传', $rs['TIME'], 'us');
+test('source 不再产出 table', array_key_exists('table', $rs), false);
+test('source 不再产出 qualify', array_key_exists('qualify', $rs), false);
+test('source MAP 主键推导', $rs['MAP']['#'], 'pid');
+
+// 视图产物：直接符合 sql() 参数格式
+ddd::reset();
+ddd::define('v/user', ['source' => ['table' => 'v_users', 'primary' => 'id', '@' => ['-' => true]]], null);
+ddd::define('v/post', [
+	'source' => ['table' => 'v_posts', 'primary' => 'id', 'views' => [
+		'list' => ['author' => ['fields' => ['name']]],
+	]],
+], ['relations' => ['author' => ['concept' => 'v/user', 'via' => ['user_id' => 'id']]]]);
+$vs = conceptOf(ddd::collection('v/post'))->source('list');
+test('视图主表 fields 用 []', $vs['fields'], []);
+test('视图 join 带 fields', $vs['join'][0]['fields'], ['name' => 'name']);
+test('视图 ON 用符号操作符', $vs['join'][0]['on'][0][0], '=');
+test('视图 ON 左值限定 join 表', $vs['join'][0]['on'][0][1], 'author.user_id');
+test('视图 ON 右值用主表列', $vs['join'][0]['on'][0][2], 'id');
 
 test() |> \ff\cli\report(...);
