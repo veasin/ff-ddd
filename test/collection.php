@@ -2,57 +2,53 @@
 declare(strict_types=1);
 include __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/bootstrap.php';
-use ff\ddd\ddd;
-use ff\ddd\collection;
-use ff\ddd\entity;
+use ff\ddd\concept;
+use function ff\ddd\ddd;
 use function ff\test;
 
-ddd::reset();
-ddd::define('corp/user', [
-	'source'   => ['table' => 'corp_users', 'primary' => 'id'],
-	'defs'     => ['active' => ['status', 1]],
-	'uniques'  => ['id', 'email'],
-	'mutators' => ['password' => static function($v){ return is_string($v) ? password_hash($v, PASSWORD_DEFAULT) : $v; }],
-], [
-	'relations'=> ['tokens' => ['concept' => 'corp/user/token', 'via' => ['user_id' => 'id']]],
+reset_ddd();
+ddd('corp/user', [
+	'source'    => ['table' => 'corp_users', 'primary' => 'id'],
+	'defs'      => ['active' => ['status', 1]],
+	'uniques'   => ['id', 'email'],
+	'mutators'  => ['password' => static function($v){ return is_string($v) ? password_hash($v, PASSWORD_DEFAULT) : $v; }],
+	'relations' => ['tokens' => ['concept' => 'corp/user/token', 'via' => ['user_id' => 'id']]],
 ]);
 
-$col = ddd::collection('corp/user');
-test('集合视图类型', $col instanceof collection, true);
-test('集合视图 name = 概念名', conceptOf($col)->name, 'corp/user');
+$col = ddd('corp/user');
+test('集合形态实例化为 concept', $col instanceof concept, true);
+test('集合形态 name = 概念名', $col->name, 'corp/user');
 
 $col2 = $col->active();
-test('范围方法 active 写入 scopes', conceptOf($col2)->collection['scopes'], [['status', 1, '=']]);
+test('范围方法 active 写入 scopes', $col2->state['scopes'], [['status', 1, '=']]);
 
-$e = ddd::collection('corp/user')->id(5);
-test('id() 返回 entity 视图', $e instanceof entity, true);
-test('id() 范围按 id 收窄', conceptOf($e)->entity['scopes'], [['id', 5, '=']]);
+$e = ddd('corp/user')->id(5);
+test('id() 仍返回 concept（形态由提示层区分）', $e instanceof concept, true);
+test('id() 范围按 id 收窄', $e->state['scopes'], [['id', 5, '=']]);
 
-$ec = ddd::collection('corp/user')->create(['email' => 'a@b.com', 'password' => 'x']);
-test('create() 返回 entity 视图', $ec instanceof entity, true);
-test('create() 写入 create 态', conceptOf($ec)->entity['create'], ['email' => 'a@b.com', 'password' => 'x']);
-test('create() 不进 pending', conceptOf($ec)->entity['pending'], []);
+$ec = ddd('corp/user')->CREATE(['email' => 'a@b.com', 'password' => 'x']);
+test('CREATE() 仍返回 concept', $ec instanceof concept, true);
+test('CREATE() 写入 create 态', $ec->state['create'], ['email' => 'a@b.com', 'password' => 'x']);
+test('CREATE() 不进 pending', $ec->state['pending'], []);
 
-$fu = ddd::collection('corp/user')->findUnique(['email' => 'a@b.com']);
-test('findUnique 收窄为 entity', $fu instanceof entity, true);
-test('findUnique 范围命中 email=', conceptOf($fu)->entity['scopes'], [['email', 'a@b.com', '=']]);
+$fu = ddd('corp/user')->findUnique(['email' => 'a@b.com']);
+test('findUnique 收窄为 concept', $fu instanceof concept, true);
+test('findUnique 范围命中 email=', $fu->state['scopes'], [['email', 'a@b.com', '=']]);
 
-$base = ddd::collection('corp/user');
-$base = $base->active();
+$base = ddd('corp/user')->active();
 $ee = $base->id(7);
-$base = $base->active();
-$base = $base->active();
-$origScopes = count(conceptOf($base)->collection['scopes']);
-$newScopes  = count(conceptOf($ee)->entity['scopes']);
+$base = $base->active()->active();
+$origScopes = count($base->state['scopes']);
+$newScopes = count($ee->state['scopes']);
 test('fork 隔离：新对象范围不受原对象后续修改影响', $newScopes < $origScopes, true);
 test('fork 隔离：原对象保留自身修改', $origScopes >= 2, true);
-test('fork 返回 entity 视图', $ee instanceof entity, true);
+test('UPDATE() 保持当前形态', $base->UPDATE(['x' => 1]) instanceof concept, true);
 
 test('未定义范围方法抛 BadMethodCallException',
-	fn() => ddd::collection('corp/user')->nonexistentScope(),
+	fn() => ddd('corp/user')->nonexistentScope(),
 	\BadMethodCallException::class);
 test('未定义范围异常消息含「未定义范围」',
-	fn() => ddd::collection('corp/user')->nonexistentScope(),
+	fn() => ddd('corp/user')->nonexistentScope(),
 	fn($e) => str_contains($e->getMessage(), '未定义范围'));
 
 test() |> \ff\cli\report(...);

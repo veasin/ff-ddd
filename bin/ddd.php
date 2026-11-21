@@ -2,10 +2,10 @@
 <?php
 declare(strict_types=1);
 /**
- * IDE Helper Generator for ff-ddd
- * 扫描 PHP 文件中的 ddd::define() 调用，生成：
- *   .phpstorm.meta.php  — PHPStorm 元数据（override / expectedArguments）
- *   _ddd.php            — IDE 桩类（@method 注解 for defs / relations）
+ * IDE Helper Generator for ff-ddd 0.4.0
+ * 扫描 PHP 文件中的 ddd(name, config) 定义调用（跳过 ddd(name) / ddd(name, null) / ddd(null, cfg)），生成：
+ *   .phpstorm.meta.php  — 两组 expectedArguments（形态集合）+ 集合桩 override
+ *   _ddd.php            — collection / entity 两套 IDE 桩类（与运行时单类解耦）
  * Usage:
  *   php bin/ddd.php                  # 一次性生成
  *   php bin/ddd.php --watch          # 监控文件变动自动重生成
@@ -61,115 +61,84 @@ class IdeGen{
 		$tokens = @token_get_all($code);
 		if(!$tokens) return;
 		$cnt = count($tokens);
-		for($i = 0; $i < $cnt - 2; $i++){
-			// 寻找 ddd::define(
-			if(!is_array($tokens[$i]) || $tokens[$i][0] !== T_STRING) continue;
-			if(strtolower($tokens[$i][1]) !== 'ddd') continue;
-			if(!is_array($tokens[$i + 1]) || $tokens[$i + 1][0] !== T_DOUBLE_COLON) continue;
-			if(!is_array($tokens[$i + 2]) || $tokens[$i + 2][0] !== T_STRING) continue;
-			if(strtolower($tokens[$i + 2][1]) !== 'define') continue;
-			$j = $i + 3;
+		for($i = 0; $i < $cnt; $i++){
+			// 识别 ddd(...) 函数调用：T_STRING 'ddd' 或限定名 ff\ddd\ddd
+			if(is_array($tokens[$i]) && $tokens[$i][0] === T_STRING
+				&& strtolower($tokens[$i][1]) === 'ddd'){
+				// 裸函数名
+			}
+			elseif(is_array($tokens[$i])
+				&& in_array($tokens[$i][0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)
+				&& preg_match('/(?:^|\\\\)ddd$/i', $tokens[$i][1])){
+				// 限定名调用
+			}
+			else continue;
+			// 排除成员调用 / 静态调用 / 函数声明
+			$p = $i - 1;
+			while($p >= 0 && is_array($tokens[$p]) && $tokens[$p][0] === T_WHITESPACE) $p--;
+			if($p >= 0 && is_array($tokens[$p])
+				&& in_array($tokens[$p][0], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION], true)) continue;
+			$j = $i + 1;
 			while($j < $cnt && is_array($tokens[$j]) && $tokens[$j][0] === T_WHITESPACE) $j++;
 			if($j >= $cnt || $tokens[$j] !== '(') continue;
 			$args = $this->extractArgs($tokens, $j);
-			if(count($args) < 1) continue;
+			// 四态：单参实例化、name+null 删除、null+cfg 默认源均跳过
+			if(count($args) < 2) continue;
 			$name = $this->parseStringLiteral($args[0]);
 			if($name === null || $name === '') continue;
-			if(isset($this->concepts[$name])) continue;
+			if(trim($args[1]) === 'null') continue;
+			$cfg = $this->parseConfigOrClass($args[1]);
+			if($cfg === null) continue;
 			$info = [
 				'name' => $name,
-				'has_col' => false,
-				'has_ent' => false,
 				'defs' => [],
 				'relations' => [],
-				'base_col' => null,
-				'base_ent' => null,
-				'col_class' => null,
-				'ent_class' => null,
-				'col_methods' => [],
-				'ent_methods' => [],
+				'base' => null,
+				'concept_class' => null,
+				'methods' => [],
 				'source_file' => $path,
 			];
-			// 第二个参数（collection 配置）
-			if(isset($args[1])){
-				$col = $this->parseConfigOrClass($args[1]);
-				if($col === null){
-					// 空数组或 null → has_col 保持 false
-				}
-				elseif(is_string($col)){
-					$info['col_class'] = $col;
-					$info['has_col'] = true;
-				}
-				else{
-					$info['has_col'] = true;
-					if(isset($col['defs']) && is_array($col['defs'])){
-						$info['defs'] = array_keys($col['defs']);
-					}
-					if(isset($col['base'])){
-						$info['base_col'] = $col['base'];
-					}
-				}
+			if(is_string($cfg)){
+				$info['concept_class'] = $cfg;
 			}
-			// 第三个参数（entity 配置）
-			if(isset($args[2])){
-				$ent = $this->parseConfigOrClass($args[2]);
-				if($ent === null){
-					// 空数组
-				}
-				elseif(is_string($ent)){
-					$info['ent_class'] = $ent;
-					$info['has_ent'] = true;
-				}
-				else{
-					$info['has_ent'] = true;
-					if(isset($ent['relations']) && is_array($ent['relations'])){
-						foreach($ent['relations'] as $relName => $relConfig){
-							if(is_array($relConfig) && isset($relConfig['concept'])){
-								$info['relations'][$relName] = $relConfig['concept'];
-							}
-						}
-					}
-					if(isset($ent['base'])){
-						$info['base_ent'] = $ent['base'];
+			else{
+				if(isset($cfg['defs']) && is_array($cfg['defs'])) $info['defs'] = array_keys($cfg['defs']);
+				if(isset($cfg['relations']) && is_array($cfg['relations'])){
+					foreach($cfg['relations'] as $rn => $rc){
+						if(is_array($rc) && isset($rc['concept'])) $info['relations'][$rn] = $rc['concept'];
+						elseif(is_string($rc)) $info['relations'][$rn] = $rc;
 					}
 				}
+				if(isset($cfg['base']) && is_string($cfg['base'])) $info['base'] = $cfg['base'];
 			}
-			$this->concepts[$name] = $info;
+			// 同一概念可能在不同文件重复定义，取并集以保留完整提示
+			if(isset($this->concepts[$name])){
+				$prev = &$this->concepts[$name];
+				$prev['defs'] = array_values(array_unique(array_merge($prev['defs'], $info['defs'])));
+				$prev['relations'] = array_merge($prev['relations'], $info['relations']);
+				$prev['base'] ??= $info['base'];
+				$prev['concept_class'] ??= $info['concept_class'];
+				unset($prev);
+			}
+			else $this->concepts[$name] = $info;
 		}
-		// lv1 class 反射读取 CONCEPT + 自定义方法
+		// lv1 类：反射 CONCEPT + 自定义方法
 		foreach($this->concepts as &$c){
-			if($c['col_class'] !== null){
-				$this->tryLoadClass($c['col_class'], $c['source_file'] ?? null);
-				if(empty($c['defs']) || $c['base_col'] === null){
-					$cfg = $this->reflectConcept($c['col_class']);
-					if($cfg !== null){
-						if(empty($c['defs']) && isset($cfg['defs'])){
-							$c['defs'] = array_keys($cfg['defs']);
-						}
-						if($c['base_col'] === null && isset($cfg['base'])){
-							$c['base_col'] = $cfg['base'];
-						}
+			if($c['concept_class'] === null) continue;
+			$class = $c['concept_class'];
+			$this->tryLoadClass($class, $c['source_file'] ?? null);
+			$cfg = $this->reflectConcept($class);
+			if($cfg !== null){
+				if(isset($cfg['defs']) && is_array($cfg['defs'])) $c['defs'] = array_values(array_unique(array_merge($c['defs'], array_keys($cfg['defs']))));
+				if(isset($cfg['relations']) && is_array($cfg['relations'])){
+					foreach($cfg['relations'] as $rn => $rc){
+						$c['relations'][$rn] = is_array($rc) ? ($rc['concept'] ?? '') : $rc;
 					}
+					$c['relations'] = array_filter($c['relations']);
 				}
-				$c['col_methods'] = $this->detectCustomMethods($c['col_class']);
+				$c['base'] ??= is_string($cfg['base'] ?? null) ? $cfg['base'] : null;
 			}
-			if($c['ent_class'] !== null){
-				$this->tryLoadClass($c['ent_class'], $c['source_file'] ?? null);
-				if(empty($c['relations']) || $c['base_ent'] === null){
-					$cfg = $this->reflectConcept($c['ent_class']);
-					if($cfg !== null){
-						if(empty($c['relations']) && isset($cfg['relations'])){
-							foreach($cfg['relations'] as $rn => $rc){
-								$c['relations'][$rn] = $rc['concept'] ?? $rc;
-							}
-						}
-						if($c['base_ent'] === null && isset($cfg['base'])){
-							$c['base_ent'] = $cfg['base'];
-						}
-					}
-				}
-				$c['ent_methods'] = $this->detectCustomMethods($c['ent_class']);
-			}
+			$c['methods'] = array_values(array_unique(array_merge($c['methods'], $this->detectCustomMethods($class))));
 		}
 		unset($c);
 	}
@@ -224,10 +193,11 @@ class IdeGen{
 		}
 		return null;
 	}
-	/** 解析参数：null/[] → null, 数组 → array, 类引用 → string */
+	/** 解析配置参数：null → null（删除态），[] → []（空定义），数组 → array，类引用 → string */
 	private function parseConfigOrClass(string $arg): array|string|null{
 		$arg = trim($arg);
-		if($arg === '' || $arg === 'null' || $arg === '[]') return null;
+		if($arg === '' || $arg === 'null') return null;
+		if($arg === '[]') return [];
 		if(str_ends_with($arg, '::class')){
 			return $this->parseStringLiteral($arg);
 		}
@@ -383,7 +353,7 @@ class IdeGen{
 			$i++;
 		}
 	}
-	private function tokenLiteral(array $t): string|int|float|null{
+	private function tokenLiteral(array $t): string|int|float|bool|null{
 		return match ($t[0]) {
 			T_CONSTANT_ENCAPSED_STRING => $this->unescapeString(substr($t[1], 1, -1)),
 			T_LNUMBER => (int)$t[1],
@@ -400,15 +370,16 @@ class IdeGen{
 	private function unescapeString(string $s): string{
 		return stripcslashes($s);
 	}
-	/** 尝试加载 lv1 class（依赖 autoloader，不 require 源文件以避免副作用） */
+	/** 尝试加载 lv1 class：autoloader 优先，纯定义文件可 require（跳过含测试调用的脚本） */
 	private function tryLoadClass(string $class, ?string $sourceFile): void{
-		// class_exists 会触发 autoloader，已通过 vendor/autoload.php 注册
 		if(class_exists($class, true)) return;
-		// 源文件如果是纯定义文件（不含测试代码），可尝试 require
-		if($sourceFile !== null && file_exists($sourceFile)
-			&& !str_contains(str_replace('\\', '/', $sourceFile), '/test/')) try{
-			require $sourceFile;
-		}catch(\Throwable){
+		if($sourceFile === null || !file_exists($sourceFile)) return;
+		$code = file_get_contents($sourceFile);
+		// 含 test() / db:: / report() 的脚本有副作用，不 require
+		foreach(['test(', 'db::', 'report('] as $marker){
+			if(str_contains($code, $marker)) return;
+		}
+		try{ require_once $sourceFile; }catch(\Throwable){
 		}
 	}
 	/** 通过反射读取 lv1 类的 CONCEPT 常量 */
@@ -443,31 +414,23 @@ class IdeGen{
 			return [];
 		}
 	}
-	/** 解析 base 继承：子概念获取父概念的 defs/relations */
+	/** 解析 base 单链继承：子概念合并父概念的 defs / relations / 自定义方法 */
 	private function resolveBaseInheritance(): void{
-		// 多次遍历直到稳定
 		$changed = true;
 		while($changed){
 			$changed = false;
 			foreach($this->concepts as &$c){
-				if($c['base_col'] !== null && isset($this->concepts[$c['base_col']])){
-					$parent = $this->concepts[$c['base_col']];
-					$before = $c['defs'];
-					$c['defs'] = array_unique(array_merge($parent['defs'], $c['defs']));
-					if($c['defs'] !== $before) $changed = true;
-					$beforeM = $c['col_methods'];
-					$c['col_methods'] = array_unique(array_merge($parent['col_methods'] ?? [], $c['col_methods']));
-					if($c['col_methods'] !== $beforeM) $changed = true;
-				}
-				if($c['base_ent'] !== null && isset($this->concepts[$c['base_ent']])){
-					$parent = $this->concepts[$c['base_ent']];
-					$before = $c['relations'];
-					$c['relations'] = array_merge($parent['relations'], $c['relations']);
-					if($c['relations'] !== $before) $changed = true;
-					$beforeM = $c['ent_methods'];
-					$c['ent_methods'] = array_unique(array_merge($parent['ent_methods'] ?? [], $c['ent_methods']));
-					if($c['ent_methods'] !== $beforeM) $changed = true;
-				}
+				if($c['base'] === null || !isset($this->concepts[$c['base']])) continue;
+				$parent = $this->concepts[$c['base']];
+				$before = $c['defs'];
+				$c['defs'] = array_values(array_unique(array_merge($parent['defs'], $c['defs'])));
+				if($c['defs'] !== $before) $changed = true;
+				$before = $c['relations'];
+				$c['relations'] = array_merge($parent['relations'], $c['relations']);
+				if($c['relations'] !== $before) $changed = true;
+				$before = $c['methods'];
+				$c['methods'] = array_values(array_unique(array_merge($parent['methods'], $c['methods'])));
+				if($c['methods'] !== $before) $changed = true;
 			}
 			unset($c);
 		}
@@ -480,54 +443,42 @@ class IdeGen{
 		echo "  -> _ddd.php\n";
 	}
 	private function generateStormMeta(): string{
-		$colNames = [];
-		$entNames = [];
-		foreach($this->concepts as $name => $c){ echo "$name relations=" . json_encode($c["relations"] ?? []) . "
-";
-			if($c['has_col']) $colNames[] = $name;
-			if($c['has_ent']) $entNames[] = $name;
-		}
+		$names = array_keys($this->concepts);
 		$lines = [];
 		$lines[] = '<?php';
-		$lines[] = '// PHPStorm 元数据：ddd::collection(\'name\') / ddd::entity(\'name\') → _ddd 桩类';
+		$lines[] = "// PHPStorm 元数据：ddd('name') → _ddd 集合桩";
+		$lines[] = '// 单入口下两组 argumentsSet 均保留（形态集合）；override 指向集合桩，';
+		$lines[] = '// 实体形态由集合桩 id()/CREATE()/findUnique() 的协变返回覆盖表达（见 _ddd.php）。';
 		$lines[] = 'namespace PHPSTORM_META;';
 		$lines[] = '';
-		if($colNames){
-			$qs = array_map(fn($n) => "\t'$n',", $colNames);
+		if($names){
+			$qs = array_map(fn($n) => "\t'$n',", $names);
 			$lines[] = "registerArgumentsSet('ddd_col_concepts',";
 			$lines[] = implode("\n", $qs);
 			$lines[] = ');';
-			$lines[] = "expectedArguments(\\ff\\ddd\\ddd::collection(), 0, argumentsSet('ddd_col_concepts'));";
+			$lines[] = "expectedArguments(\\ff\\ddd\\ddd(), 0, argumentsSet('ddd_col_concepts'));";
 			$lines[] = '';
-		}
-		if($entNames){
-			$qs = array_map(fn($n) => "\t'$n',", $entNames);
 			$lines[] = "registerArgumentsSet('ddd_ent_concepts',";
 			$lines[] = implode("\n", $qs);
 			$lines[] = ');';
-			$lines[] = "expectedArguments(\\ff\\ddd\\ddd::entity(), 0, argumentsSet('ddd_ent_concepts'));";
+			$lines[] = "expectedArguments(\\ff\\ddd\\ddd(), 0, argumentsSet('ddd_ent_concepts'));";
 			$lines[] = '';
-		}
-		$colMaps = [];
-		$entMaps = [];
-		foreach($this->concepts as $n => $c){
-			if($c['has_col']){
+			$colMaps = [];
+			$entMaps = [];
+			foreach($names as $n){
 				$colMaps[] = "\t'$n' => \\_ddd\\" . $this->stubClass($n, 'collection') . '::class,';
-			}
-			if($c['has_ent']){
 				$entMaps[] = "\t'$n' => \\_ddd\\" . $this->stubClass($n, 'entity') . '::class,';
 			}
-		}
-		if($colMaps){
-			$lines[] = 'override(\ff\ddd\ddd::collection(0), map([';
+			$lines[] = 'override(\ff\ddd\ddd(0), map([';
 			$lines[] = implode("\n", $colMaps);
 			$lines[] = ']));';
-		}
-		if($entMaps){
 			$lines[] = '';
-			$lines[] = 'override(\ff\ddd\ddd::entity(0), map([';
-			$lines[] = implode("\n", $entMaps);
-			$lines[] = ']));';
+			// PhpStorm 的 override 每次调用只接受一个 directive；单入口下实体 map 不单独生效。
+			// 保留供形态对照：实体形态改由集合桩的协变覆盖返回类型表达。
+			$lines[] = '// ddd_ent_concepts 对应的 override map（单入口下不单独生效，保留供形态对照）：';
+			$lines[] = '// override(\ff\ddd\ddd(0), map([';
+			foreach($entMaps as $m) $lines[] = '//' . $m;
+			$lines[] = '// ]));';
 		}
 		$lines[] = '';
 		return implode("\n", $lines);
@@ -536,54 +487,57 @@ class IdeGen{
 		$lines = [];
 		$lines[] = '<?php';
 		$lines[] = '// _ddd.php — PHPStorm IDE 桩类（不被自动加载）';
-		$lines[] = '// extends 真实类以继承基础方法 + @method 仅标注自定义 def/relation 方法。';
+		$lines[] = '// 两套桩类仅表达 IDE 形态；运行时只有一个 ff\ddd\concept。';
+		$lines[] = '// collection 桩：范围方法 + 形态切换（id/findUnique/CREATE 协变覆盖返回 entity 桩）；';
+		$lines[] = '// entity 桩：关系属性（指向 collection 桩）+ UPDATE 保持当前形态。';
 		$lines[] = '';
 		$lines[] = 'namespace _ddd;';
 		$lines[] = '';
-		$lines[] = 'use ff\ddd\collection;';
-		$lines[] = 'use ff\ddd\entity;';
+		$lines[] = 'use ff\ddd\concept;';
 		$lines[] = '';
-		foreach($this->concepts as $name => $c){ echo "$name relations=" . json_encode($c["relations"] ?? []) . "
-";
+		foreach($this->concepts as $name => $c){
 			$colClass = $this->stubClass($name, 'collection');
 			$entClass = $this->stubClass($name, 'entity');
 			$lines[] = $this->separatorLine($name);
 			// Collection stub
-			{
-				$desc = "$name — defs: " . ($c['defs'] ? implode(', ', $c['defs']) : '(无)');
-				$extraMethods = array_diff($c['col_methods'], $c['defs']);
-				$descExtra = $extraMethods ? '; custom: ' . implode(', ', $extraMethods) : '';
-				$lines[] = '/**';
-				$lines[] = " * $desc$descExtra";
-				if($c['has_ent']){
-					$lines[] = " * @method $entClass id(mixed \$val)";
-					$lines[] = " * @method $entClass create(array \$data)";
-					$lines[] = " * @method $entClass findUnique(array \$conds)";
-				}
-				foreach($c['defs'] as $d){
-					$lines[] = " * @method \$this $d()";
-				}
-				foreach($extraMethods as $m){
-					$lines[] = " * @method \$this $m()";
-				}
-				$lines[] = ' */';
-				$lines[] = "class $colClass extends collection{}";
-				$lines[] = '';
+			$defs = $c['defs'];
+			$methods = array_values(array_diff($c['methods'], $defs, ['id', 'findUnique', 'CREATE', 'UPDATE']));
+			$desc = "$name — defs: " . ($defs ? implode(', ', $defs) : '(无)');
+			$descExtra = $methods ? '; custom: ' . implode(', ', $methods) : '';
+			$lines[] = '/**';
+			$lines[] = " * $desc$descExtra";
+			$lines[] = " * @method $entClass id(mixed \$val)";
+			$lines[] = " * @method $entClass findUnique(array \$conds)";
+			$lines[] = " * @method $entClass CREATE(array \$data)";
+			foreach($defs as $d) $lines[] = " * @method \$this $d()";
+			foreach($methods as $m) $lines[] = " * @method \$this $m()";
+			$lines[] = ' */';
+			$lines[] = "class $colClass extends concept{";
+			// 真实协变覆盖：运行时 id()/findUnique()/CREATE() 返回 concept，
+			// entity 桩继承 concept，故覆盖合法；@return 让 IDE 采用实体形态。
+			foreach([
+				['id', 'mixed $val', '$val'],
+				['findUnique', 'array $conds', '$conds'],
+				['CREATE', 'array $data', '$data'],
+			] as [$method, $sig, $arg]){
+				$lines[] = "\t/** @return $entClass */";
+				$lines[] = "\tpublic function $method($sig): concept{ return parent::$method($arg); }";
 			}
+			$lines[] = '}';
+			$lines[] = '';
 
 			// Entity stub
-			{
-				$relDesc = $c['relations'] ? 'relations: ' . implode(', ', array_keys($c['relations'])) : '(无关系)';
-				$lines[] = '/**';
-				$lines[] = " * $name — $relDesc";
-				foreach($c['relations'] as $relName => $target){
-					$targetClass = $this->stubClass($target, 'collection');
-					$lines[] = " * @property $targetClass \$$relName";
-				}
-				$lines[] = ' */';
-				$lines[] = "class $entClass extends entity{}";
-				$lines[] = '';
+			$relDesc = $c['relations'] ? 'relations: ' . implode(', ', array_keys($c['relations'])) : '(无关系)';
+			$lines[] = '/**';
+			$lines[] = " * $name — $relDesc";
+			foreach($c['relations'] as $relName => $target){
+				$targetClass = $this->stubClass($target, 'collection');
+				$lines[] = " * @property $targetClass \$$relName";
 			}
+			$lines[] = ' * @method static UPDATE(array $data)';
+			$lines[] = ' */';
+			$lines[] = "class $entClass extends concept{}";
+			$lines[] = '';
 		}
 		return implode("\n", $lines);
 	}
